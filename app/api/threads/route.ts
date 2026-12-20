@@ -1,6 +1,7 @@
 import { db } from "@/db";
 import { getCurrentSession } from "@/lib/mobile-auth";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
+import { escapeLikePattern, parseSearchQuery } from "@/lib/utils/search-query";
 import { NextResponse } from "next/server";
 
 export async function GET(request: Request) {
@@ -41,6 +42,17 @@ export async function GET(request: Request) {
           )`
         : sql``;
 
+    const parsedQuery = parseSearchQuery(searchParams.get("q") ?? "");
+    const contains = (term: string) => `%${escapeLikePattern(term)}%`;
+    const searchClauses: SQL[] = [
+      ...parsedQuery.text.map(
+        (term) => sql`AND (e.subject ILIKE ${contains(term)} OR e."from" ILIKE ${contains(term)} OR e.snippet ILIKE ${contains(term)})`
+      ),
+      ...parsedQuery.from.map((term) => sql`AND e."from" ILIKE ${contains(term)}`),
+      ...parsedQuery.subject.map((term) => sql`AND e.subject ILIKE ${contains(term)}`),
+    ];
+    const searchCondition = searchClauses.length > 0 ? sql.join(searchClauses, sql` `) : sql``;
+
     // Paginate over the cheap per-thread aggregate first, then look up the
     // latest email (and its smart tag) once per thread on this page only.
     const threads = await db.execute(sql`
@@ -55,6 +67,7 @@ export async function GET(request: Request) {
           AND e.archived_at IS NULL
           AND e.deleted_at IS NULL
           ${tagCondition}
+          ${searchCondition}
         GROUP BY e.thread_id
         ORDER BY MAX(e.date) DESC, e.thread_id
         LIMIT ${limit}

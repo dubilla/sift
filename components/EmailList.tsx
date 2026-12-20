@@ -97,6 +97,11 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
   const [crewModalOpen, setCrewModalOpen] = useState(false);
   const [readerConnected, setReaderConnected] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchMounted = useRef(false);
+  const fetchSeq = useRef(0);
   const rowRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
 
   const { syncState, startSync } = useBackgroundSync();
@@ -200,14 +205,26 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     }
   };
 
-  const fetchThreads = async (pageNum: number = 1, append: boolean = false, tagFilter?: string | null) => {
+  const buildThreadsUrl = (pageNum: number, tag: string | null, q: string) => {
+    const params = new URLSearchParams({ page: String(pageNum), limit: "100" });
+    if (tag) params.set("tag", tag);
+    if (q) params.set("q", q);
+    return `/api/threads?${params.toString()}`;
+  };
+
+  const fetchThreads = async (
+    pageNum: number = 1,
+    append: boolean = false,
+    tagFilter?: string | null,
+    query?: string
+  ) => {
+    const seq = ++fetchSeq.current;
     try {
       const tag = tagFilter !== undefined ? tagFilter : activeTagFilter;
-      const url = tag
-        ? `/api/threads?page=${pageNum}&limit=100&tag=${tag}`
-        : `/api/threads?page=${pageNum}&limit=100`;
-      const response = await fetch(url);
+      const q = query !== undefined ? query : searchQuery;
+      const response = await fetch(buildThreadsUrl(pageNum, tag, q));
       const data = await response.json();
+      if (seq !== fetchSeq.current) return;
       if (data.threads) {
         setThreads(prev => append ? [...prev, ...data.threads] : data.threads);
         setHasMore(data.hasMore);
@@ -535,12 +552,17 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
 
     async function initialize() {
       try {
-        const response = await fetch('/api/threads?page=1&limit=100');
+        const initialQuery = new URLSearchParams(window.location.search).get("q") ?? "";
+        if (initialQuery) {
+          setSearchInput(initialQuery);
+          setSearchQuery(initialQuery);
+        }
+        const response = await fetch(buildThreadsUrl(1, null, initialQuery));
         const data = await response.json();
 
         if (cancelled) return;
 
-        if (data.threads && data.threads.length > 0) {
+        if (data.threads && (data.threads.length > 0 || initialQuery)) {
           setThreads(data.threads);
           setHasMore(data.hasMore);
           setPage(1);
@@ -590,6 +612,29 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
 
 
   useEffect(() => {
+    const timer = setTimeout(() => setSearchQuery(searchInput.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    if (!searchMounted.current) {
+      searchMounted.current = true;
+      return;
+    }
+    const url = new URL(window.location.href);
+    if (searchQuery) {
+      url.searchParams.set("q", searchQuery);
+    } else {
+      url.searchParams.delete("q");
+    }
+    window.history.replaceState(window.history.state, "", url);
+    setSelectedThreadIds(new Set());
+    setLastClickedIndex(null);
+    fetchThreads(1, false, undefined, searchQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery]);
+
+  useEffect(() => {
     if (threads.length === 0) {
       if (highlightedIndex !== null) setHighlightedIndex(null);
       return;
@@ -613,6 +658,12 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
           return;
         }
+      }
+
+      if (e.key === "/") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
       }
 
       if (threads.length === 0) return;
@@ -687,7 +738,7 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     );
   }
 
-  if (threads.length === 0) {
+  if (threads.length === 0 && !searchQuery && !activeTagFilter) {
     return (
       <div className="bg-white rounded-2xl shadow-lg border border-green-200 p-12 animate-slide-in">
         <div className="text-center">
@@ -882,7 +933,36 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
           )}
         </div>
       </div>
+      <div className="mb-3">
+        <input
+          ref={searchInputRef}
+          type="search"
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setSearchInput("");
+              setSearchQuery("");
+              e.currentTarget.blur();
+            }
+          }}
+          placeholder='Search inbox: try from:name or subject:"your order" (press / to focus)'
+          aria-label="Search inbox"
+          className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+        />
+      </div>
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        {threads.length === 0 && (
+          <div className="p-8 text-center">
+            <p className="text-slate-700 font-semibold text-base">
+              {searchQuery ? "Nothing matches that search" : "Nothing here"}
+            </p>
+            <p className="text-slate-500 text-sm mt-1">
+              {searchQuery ? "Try fewer words, or clear the search with Esc." : "No threads under this tag."}
+            </p>
+          </div>
+        )}
         {threads.length > 0 && (
           <div className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 px-3 py-2 sm:px-4 sm:py-3">
             <div className="flex items-center justify-between gap-2">

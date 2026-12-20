@@ -175,6 +175,63 @@ describe("GET /api/threads", () => {
     expect(executedQuery().sql).not.toMatch(/EXISTS/);
   });
 
+  describe("q search filter", () => {
+    async function run(q: string, extra = "") {
+      signIn();
+      vi.mocked(db.execute).mockResolvedValue([] as any);
+      await GET(new Request(`http://localhost/api/threads?q=${encodeURIComponent(q)}${extra}`));
+      return executedQuery();
+    }
+
+    it("adds no search clause without q", async () => {
+      signIn();
+      vi.mocked(db.execute).mockResolvedValue([] as any);
+      await GET(new Request("http://localhost/api/threads"));
+      expect(executedQuery().sql).not.toMatch(/ILIKE/);
+    });
+
+    it("matches bare words against subject, from and snippet", async () => {
+      const { sql, params } = await run("Invitation");
+      expect(sql).toMatch(/e\.subject ILIKE \$\d+ OR e\."from" ILIKE \$\d+ OR e\.snippet ILIKE \$\d+/);
+      expect(params).toContain("%Invitation%");
+    });
+
+    it("requires every bare word to match", async () => {
+      const { sql, params } = await run("big sale");
+      expect(sql.match(/e\.snippet ILIKE/g)).toHaveLength(2);
+      expect(params).toContain("%big%");
+      expect(params).toContain("%sale%");
+    });
+
+    it("applies from: to the from column only", async () => {
+      const { sql, params } = await run("from:marketing@amazon.com");
+      expect(sql).toMatch(/AND e\."from" ILIKE \$\d+/);
+      expect(sql).not.toMatch(/e\.snippet ILIKE/);
+      expect(params).toContain("%marketing@amazon.com%");
+    });
+
+    it("applies quoted subject: phrases to the subject column", async () => {
+      const { sql, params } = await run('subject:"your order"');
+      expect(sql).toMatch(/AND e\.subject ILIKE \$\d+/);
+      expect(params).toContain("%your order%");
+    });
+
+    it("escapes wildcards and parameterizes values", async () => {
+      const { sql, params } = await run("50%_off");
+      expect(params).toContain("%50\\%\\_off%");
+      expect(sql).not.toContain("50%");
+    });
+
+    it("combines with the tag filter and scopes to non-archived emails", async () => {
+      const { sql, params } = await run("from:bob", "&tag=newsletter");
+      expect(sql).toMatch(/t\.name = \$\d+/);
+      expect(sql).toMatch(/e\."from" ILIKE/);
+      expect(sql).toMatch(/e\.archived_at IS NULL/);
+      expect(params).toContain("newsletter");
+      expect(params).toContain("%bob%");
+    });
+  });
+
   it("returns 500 on database error", async () => {
     signIn();
     vi.mocked(db.execute).mockRejectedValue(new Error("Database error"));
