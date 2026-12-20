@@ -10,6 +10,7 @@ import FilterModal from "./FilterModal";
 import CreateAsanaTaskModal from "./CreateAsanaTaskModal";
 import CreateTodoistTaskModal from "./CreateTodoistTaskModal";
 import CreateCrewTaskModal from "./CreateCrewTaskModal";
+import KeyboardShortcutsModal from "./KeyboardShortcutsModal";
 
 interface Thread {
   threadId: string;
@@ -95,6 +96,7 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
   const [taskManager, setTaskManager] = useState<string>("asana");
   const [todoistModalOpen, setTodoistModalOpen] = useState(false);
   const [crewModalOpen, setCrewModalOpen] = useState(false);
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
   const [readerConnected, setReaderConnected] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
   const [searchInput, setSearchInput] = useState("");
@@ -648,7 +650,7 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-      if (filterModalOpen || asanaModalOpen || todoistModalOpen || crewModalOpen) {
+      if (filterModalOpen || asanaModalOpen || todoistModalOpen || crewModalOpen || shortcutsModalOpen) {
         return;
       }
 
@@ -658,6 +660,12 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
           return;
         }
+      }
+
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsModalOpen(true);
+        return;
       }
 
       if (e.key === "/") {
@@ -711,7 +719,7 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threads, highlightedIndex, archivingIds, filterModalOpen, asanaModalOpen, todoistModalOpen, crewModalOpen, userEmail]);
+  }, [threads, highlightedIndex, archivingIds, filterModalOpen, asanaModalOpen, todoistModalOpen, crewModalOpen, shortcutsModalOpen, userEmail]);
 
   if (loading || syncing) {
     return (
@@ -947,7 +955,7 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
               e.currentTarget.blur();
             }
           }}
-          placeholder='Search inbox: try from:name or subject:"your order" (press / to focus)'
+          placeholder='Search inbox: try from:name or subject:"your order" (press / to focus, ? for shortcuts)'
           aria-label="Search inbox"
           className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
@@ -1436,6 +1444,10 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
         emailFrom={selectedEmailForTask?.from || ""}
         emailSnippet={selectedEmailForTask?.snippet || ""}
         emailId={selectedEmailForTask?.id || ""}
+      />
+      <KeyboardShortcutsModal
+        isOpen={shortcutsModalOpen}
+        onClose={() => setShortcutsModalOpen(false)}
       />
     </>
   );

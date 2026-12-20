@@ -138,3 +138,66 @@ describe("EmailList — Create task button icon", () => {
     });
   });
 });
+
+describe("EmailList — keyboard shortcuts help", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function renderLoaded() {
+    setupFetch("asana");
+    render(<EmailList userEmail="test@example.com" />);
+    await screen.findByLabelText("Search inbox");
+  }
+
+  it("opens the shortcuts overlay when ? is pressed", async () => {
+    await renderLoaded();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const dialog = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(dialog.textContent).toContain("Archive");
+    expect(dialog.textContent).toContain("Create task");
+  });
+
+  it("closes the overlay on Escape", async () => {
+    await renderLoaded();
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    await screen.findByRole("dialog");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes the overlay when ? is pressed again", async () => {
+    await renderLoaded();
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    await screen.findByRole("dialog");
+
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("ignores ? while typing in the search box", async () => {
+    await renderLoaded();
+
+    fireEvent.keyDown(screen.getByLabelText("Search inbox"), { key: "?", shiftKey: true });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not archive while the overlay is open", async () => {
+    await renderLoaded();
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    await screen.findByRole("dialog");
+
+    fireEvent.keyDown(window, { key: "e" });
+
+    const fetchMock = global.fetch as ReturnType<typeof vi.fn>;
+    const archiveCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/archive"));
+    expect(archiveCalls).toHaveLength(0);
+  });
+});
