@@ -51,6 +51,104 @@ function setupFetch(taskManager: string) {
   });
 }
 
+describe("EmailList — select all matching a search", () => {
+  const page = Array.from({ length: 3 }, (_, i) => ({
+    ...mockThread,
+    threadId: `thread-${i}`,
+    latestEmailId: `email-${i}`,
+  }));
+
+  let archiveBodies: unknown[];
+
+  function setup(search: string, archiveResult: object | null, totalMatching = 342) {
+    window.history.replaceState(null, "", `/${search}`);
+    archiveBodies = [];
+    let archived = false;
+    global.fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/threads/bulk-archive") {
+        archiveBodies.push(JSON.parse(init!.body as string));
+        archived = archiveResult !== null;
+        return { ok: archived, json: async () => archiveResult ?? {} };
+      }
+      if (url.startsWith("/api/threads")) {
+        return {
+          ok: true,
+          json: async () =>
+            archived
+              ? { threads: [], hasMore: false, totalMatching: 0 }
+              : { threads: page, hasMore: totalMatching > page.length, totalMatching },
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+    render(<EmailList userEmail="test@example.com" />);
+  }
+
+  const selectPage = async () => fireEvent.click(await screen.findByTitle("Select all"));
+  const selectAllMatching = async () =>
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Select all 342 threads matching this search" })
+    );
+  const clickArchive = (count: number) =>
+    fireEvent.click(screen.getByRole("button", { name: `Archive ${count}` }));
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    vi.restoreAllMocks();
+  });
+
+  it("archives by filter and reports the server's count, not the earlier one", async () => {
+    setup("?q=from:marketing@amazon.com", { archivedThreadCount: 345, failedThreadCount: 0 });
+
+    await selectPage();
+    expect(screen.getByText(/All 3 threads on this page are selected\./)).toBeTruthy();
+    await selectAllMatching();
+    expect(screen.getByText(/All 342 threads matching this search are selected\./)).toBeTruthy();
+    clickArchive(342);
+
+    expect((await screen.findByRole("status")).textContent).toBe("Archived 345 threads");
+    expect(archiveBodies).toEqual([
+      expect.objectContaining({ q: "from:marketing@amazon.com" }),
+    ]);
+    expect(archiveBodies[0]).not.toHaveProperty("threadIds");
+    await waitFor(() => expect(screen.queryAllByText("Test email subject")).toHaveLength(0));
+  });
+
+  it("says how many couldn't be archived", async () => {
+    setup("?q=sale", { archivedThreadCount: 330, failedThreadCount: 12 });
+
+    await selectPage();
+    await selectAllMatching();
+    clickArchive(342);
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Archived 330 of 342. 12 couldn't be archived."
+    );
+  });
+
+  it("archives only the page's threads when the banner isn't used", async () => {
+    setup("?q=sale", { archivedThreadCount: 3, failedThreadCount: 0 });
+
+    await selectPage();
+    clickArchive(3);
+
+    expect((await screen.findByRole("status")).textContent).toBe("Archived 3 threads");
+    expect(archiveBodies).toEqual([{ threadIds: ["thread-0", "thread-1", "thread-2"] }]);
+  });
+
+  it.each([
+    ["without a search", "", 342],
+    ["when every match is already listed", "?q=sale", 3],
+  ])("doesn't offer it %s", async (_, search, totalMatching) => {
+    setup(search, null, totalMatching);
+
+    await selectPage();
+
+    expect(screen.getByRole("button", { name: "Archive 3" })).toBeTruthy();
+    expect(screen.queryByText(/matching this search/)).toBeNull();
+  });
+});
+
 describe("EmailList — Create task button icon", () => {
   afterEach(() => {
     vi.restoreAllMocks();

@@ -38,6 +38,7 @@ vi.mock("@/db/schema", () => ({
 
 vi.mock("@/lib/services/gmail", () => ({
   batchArchiveEmails: vi.fn(),
+  GMAIL_BATCH_SIZE: 1000,
 }));
 
 vi.mock("@/lib/services/token", () => ({

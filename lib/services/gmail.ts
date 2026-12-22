@@ -271,15 +271,24 @@ export async function getFullEmail(accessToken: string, emailId: string) {
   }
 }
 
+/** The most message IDs Gmail accepts in one batchModify call. */
+export const GMAIL_BATCH_SIZE = 1000;
+
+const BATCH_RETRY_DELAYS_MS = [500, 1500];
+
 /**
- * Archive multiple emails via Gmail batchModify API.
- * Splits into chunks of 1000 (Gmail's limit).
+ * Archive multiple emails via Gmail batchModify API, one call per
+ * {@link GMAIL_BATCH_SIZE} emails. Throws on the first call that fails.
  */
 export async function batchArchiveEmails(accessToken: string, gmailIds: string[]) {
-  const batchSize = 1000;
-  for (let i = 0; i < gmailIds.length; i += batchSize) {
-    const batch = gmailIds.slice(i, i + batchSize);
+  for (let i = 0; i < gmailIds.length; i += GMAIL_BATCH_SIZE) {
+    await archiveBatch(accessToken, gmailIds.slice(i, i + GMAIL_BATCH_SIZE));
+  }
+}
 
+/** Retries when Gmail is rate limiting or unavailable. */
+async function archiveBatch(accessToken: string, batch: string[]) {
+  for (let attempt = 0; ; attempt++) {
     const response = await fetch(
       "https://gmail.googleapis.com/gmail/v1/users/me/messages/batchModify",
       {
@@ -295,9 +304,13 @@ export async function batchArchiveEmails(accessToken: string, gmailIds: string[]
       }
     );
 
-    if (!response.ok) {
+    if (response.ok) return;
+
+    const retryable = response.status === 429 || response.status === 503;
+    if (!retryable || attempt >= BATCH_RETRY_DELAYS_MS.length) {
       throw new Error("Failed to archive emails via Gmail API");
     }
+    await new Promise((resolve) => setTimeout(resolve, BATCH_RETRY_DELAYS_MS[attempt]));
   }
 }
 
