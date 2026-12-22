@@ -85,6 +85,7 @@ export async function listThreads(
       JOIN tags t ON t.id = et.tag_id
       WHERE et.email_id = latest.id
         AND et.confidence >= 0.7
+      ORDER BY et.confidence DESC, t.sort_order, t.name
       LIMIT 1
     ) smart_tag ON true
     ORDER BY page.date DESC, page.thread_id
