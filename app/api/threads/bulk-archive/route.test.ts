@@ -427,7 +427,12 @@ describe("/api/threads/bulk-archive", () => {
       const response = await archive(["thread-1"]);
 
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ success: true, archivedCount: 1 });
+      expect(await response.json()).toEqual({
+        success: true,
+        archivedCount: 1,
+        archivedThreadCount: 1,
+        failedThreadCount: 0,
+      });
       expect(rows[0].archivedAt).toBeInstanceOf(Date);
       expect(rows[1].archivedAt).toBeNull();
       expect(activity.map((entry) => entry.emailId)).toEqual(["mine"]);
@@ -486,7 +491,12 @@ describe("/api/threads/bulk-archive", () => {
       const response = await archive(["thread-1"]);
 
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ success: true, archivedCount: 1 });
+      expect(await response.json()).toEqual({
+        success: true,
+        archivedCount: 1,
+        archivedThreadCount: 1,
+        failedThreadCount: 0,
+      });
       expect(rows[0].archivedAt).toEqual(archivedEarlier);
       expect(activity).toEqual([]);
     });

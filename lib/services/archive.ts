@@ -1,59 +1,109 @@
 import { db } from "@/db";
 import { emails, activityLog } from "@/db/schema";
-import { batchArchiveEmails } from "@/lib/services/gmail";
+import { batchArchiveEmails, GMAIL_BATCH_SIZE } from "@/lib/services/gmail";
 import { getValidAccessToken } from "@/lib/services/token";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 
+// Postgres allows about 65k bind parameters per query.
+const THREAD_LOOKUP_SIZE = 10_000;
+
+export interface ArchiveResult {
+  /** Emails Gmail confirmed as archived. */
+  archivedCount: number;
+  /** Threads whose emails were all archived. */
+  archivedThreadCount: number;
+  /** Threads with at least one email Gmail didn't archive. */
+  failedThreadCount: number;
+}
+
 /**
- * Archives the user's unarchived, non-deleted emails in the given threads and
- * returns how many there were (0 when none of the threads has any). The count
- * includes emails a concurrent request archived first: they are archived, so
- * the caller succeeded.
+ * Archives the user's unarchived, non-deleted emails in the given threads. All
+ * counts are 0 when none of the threads has any. Counts include emails a
+ * concurrent request archived first: they are archived, so the caller succeeded.
  *
- * Gmail goes first: if it or the token refresh throws, the error propagates and
- * nothing is written to the database.
+ * Emails go to Gmail in batches, and each batch is written to the database only
+ * once Gmail confirms it. A failed batch leaves its emails untouched and doesn't
+ * stop the others. If every batch fails, or the token refresh throws, the error
+ * propagates and nothing is written.
  */
 export async function archiveThreads(
   userId: string,
   threadIds: string[]
-): Promise<number> {
-  const threadEmails = await db
-    .select({ id: emails.id, externalId: emails.externalId })
-    .from(emails)
-    .where(
-      and(
-        eq(emails.userId, userId),
-        inArray(emails.threadId, threadIds),
-        isNull(emails.archivedAt),
-        isNull(emails.deletedAt)
-      )
-    );
+): Promise<ArchiveResult> {
+  const threadEmails = await findInboxEmails(userId, threadIds);
 
-  if (threadEmails.length === 0) return 0;
+  if (threadEmails.length === 0) {
+    return { archivedCount: 0, archivedThreadCount: 0, failedThreadCount: 0 };
+  }
 
   const accessToken = await getValidAccessToken(userId);
 
-  // One batch request: per-message calls trip Gmail's per-user concurrency
-  // limit (429 RESOURCE_EXHAUSTED) on large threads.
-  await batchArchiveEmails(
-    accessToken,
-    threadEmails.map((email) => email.externalId)
-  );
+  const failedThreadIds = new Set<string | null>();
+  let archivedCount = 0;
+  let firstError: unknown;
 
+  // Batches run one at a time: parallel or per-message calls trip Gmail's
+  // per-user concurrency limit (429 RESOURCE_EXHAUSTED).
+  for (let i = 0; i < threadEmails.length; i += GMAIL_BATCH_SIZE) {
+    const batch = threadEmails.slice(i, i + GMAIL_BATCH_SIZE);
+
+    try {
+      await batchArchiveEmails(
+        accessToken,
+        batch.map((email) => email.externalId)
+      );
+    } catch (error) {
+      console.error(`Gmail failed to archive a batch of ${batch.length} emails:`, error);
+      firstError ??= error;
+      batch.forEach((email) => failedThreadIds.add(email.threadId));
+      continue;
+    }
+
+    await markArchived(
+      userId,
+      batch.map((email) => email.id)
+    );
+    archivedCount += batch.length;
+  }
+
+  if (archivedCount === 0) throw firstError;
+
+  const threadCount = new Set(threadEmails.map((email) => email.threadId)).size;
+  return {
+    archivedCount,
+    archivedThreadCount: threadCount - failedThreadIds.size,
+    failedThreadCount: failedThreadIds.size,
+  };
+}
+
+async function findInboxEmails(userId: string, threadIds: string[]) {
+  const found: { id: string; externalId: string; threadId: string | null }[] = [];
+
+  for (let i = 0; i < threadIds.length; i += THREAD_LOOKUP_SIZE) {
+    const rows = await db
+      .select({ id: emails.id, externalId: emails.externalId, threadId: emails.threadId })
+      .from(emails)
+      .where(
+        and(
+          eq(emails.userId, userId),
+          inArray(emails.threadId, threadIds.slice(i, i + THREAD_LOOKUP_SIZE)),
+          isNull(emails.archivedAt),
+          isNull(emails.deletedAt)
+        )
+      );
+    for (const row of rows) found.push(row);
+  }
+
+  return found;
+}
+
+async function markArchived(userId: string, emailIds: string[]) {
   // The isNull check keeps the original archivedAt on rows that a concurrent
   // request archived during the Gmail call, and leaves logging them to it.
   const archived = await db
     .update(emails)
     .set({ archivedAt: new Date() })
-    .where(
-      and(
-        inArray(
-          emails.id,
-          threadEmails.map((email) => email.id)
-        ),
-        isNull(emails.archivedAt)
-      )
-    )
+    .where(and(inArray(emails.id, emailIds), isNull(emails.archivedAt)))
     .returning({ id: emails.id });
 
   if (archived.length > 0) {
@@ -66,6 +116,4 @@ export async function archiveThreads(
       }))
     );
   }
-
-  return threadEmails.length;
 }

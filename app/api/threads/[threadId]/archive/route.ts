@@ -9,13 +9,17 @@ export const POST = withAuth(async (
   { params }: { params: { threadId: string } }
 ) => {
   try {
-    const archivedCount = await archiveThreads(user.id, [params.threadId]);
+    const { archivedCount, failedThreadCount } = await archiveThreads(user.id, [params.threadId]);
 
     if (archivedCount === 0) {
       return NextResponse.json(
         { error: "Thread not found or already archived" },
         { status: 404 }
       );
+    }
+
+    if (failedThreadCount > 0) {
+      return NextResponse.json({ error: "Failed to archive thread" }, { status: 500 });
     }
 
     return NextResponse.json({ success: true, archivedCount });

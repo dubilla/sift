@@ -38,6 +38,7 @@ vi.mock("@/db/schema", () => ({
 
 vi.mock("@/lib/services/gmail", () => ({
   batchArchiveEmails: vi.fn(),
+  GMAIL_BATCH_SIZE: 1000,
 }));
 
 vi.mock("@/lib/services/token", () => ({
@@ -359,6 +360,24 @@ describe("POST /api/threads/[threadId]/archive", () => {
       expect(await response.json()).toEqual({ error: "Failed to archive thread" });
       expect(rows[0].archivedAt).toBeNull();
       expect(activity).toEqual([]);
+    });
+
+    it("returns 500 but keeps the confirmed batch archived when a later batch fails", async () => {
+      const { rows, activity } = createFakeEmailDb(
+        Array.from({ length: 1001 }, (_, i) => emailRow({ id: `email-${i}` }))
+      );
+      vi.mocked(batchArchiveEmails)
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("Gmail API error"));
+
+      const response = await archive("thread-1");
+
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: "Failed to archive thread" });
+      expect(rows.filter((row) => row.archivedAt === null).map((row) => row.id)).toEqual([
+        "email-1000",
+      ]);
+      expect(activity).toHaveLength(1000);
     });
 
     it("leaves already-archived, deleted and mid-request emails alone", async () => {

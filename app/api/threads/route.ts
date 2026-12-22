@@ -1,7 +1,8 @@
 import { db } from "@/db";
 import { getCurrentSession } from "@/lib/mobile-auth";
-import { sql, type SQL } from "drizzle-orm";
-import { escapeLikePattern, parseSearchQuery } from "@/lib/utils/search-query";
+import { sql } from "drizzle-orm";
+import { countMatchingThreads, matchingEmailsCondition } from "@/lib/services/thread-filter";
+import { isEmptySearchQuery, parseSearchQuery } from "@/lib/utils/search-query";
 import { NextResponse } from "next/server";
 
 export async function GET(request: Request) {
@@ -20,54 +21,19 @@ export async function GET(request: Request) {
     // resume from what they still hold instead of skipping past shifted rows.
     const offsetParam = parseInt(searchParams.get("offset") ?? "");
     const offset = Number.isInteger(offsetParam) && offsetParam >= 0 ? offsetParam : (page - 1) * limit;
-    const tagFilter = searchParams.get("tag"); // Filter by tag name
+    const filter = { q: searchParams.get("q"), tag: searchParams.get("tag") };
     const userId = session.user.id;
-
-    // Narrows which emails count toward a thread's date/messageCount and
-    // whether the thread appears at all.
-    const tagCondition =
-      tagFilter === "unclassified"
-        ? sql`AND NOT EXISTS (
-            SELECT 1 FROM email_tags et
-            WHERE et.email_id = e.id AND et.confidence >= 0.7
-          )`
-        : tagFilter
-        ? sql`AND EXISTS (
-            SELECT 1
-            FROM email_tags et
-            JOIN tags t ON t.id = et.tag_id
-            WHERE et.email_id = e.id
-              AND t.name = ${tagFilter}
-              AND et.confidence >= 0.7
-          )`
-        : sql``;
-
-    const parsedQuery = parseSearchQuery(searchParams.get("q") ?? "");
-    const contains = (term: string) => `%${escapeLikePattern(term)}%`;
-    const searchClauses: SQL[] = [
-      ...parsedQuery.text.map(
-        (term) => sql`AND (e.subject ILIKE ${contains(term)} OR e."from" ILIKE ${contains(term)} OR e.snippet ILIKE ${contains(term)})`
-      ),
-      ...parsedQuery.from.map((term) => sql`AND e."from" ILIKE ${contains(term)}`),
-      ...parsedQuery.subject.map((term) => sql`AND e.subject ILIKE ${contains(term)}`),
-    ];
-    const searchCondition = searchClauses.length > 0 ? sql.join(searchClauses, sql` `) : sql``;
 
     // Paginate over the cheap per-thread aggregate first, then look up the
     // latest email (and its smart tag) once per thread on this page only.
-    const threads = await db.execute(sql`
+    const threadsQuery = db.execute(sql`
       WITH page AS (
         SELECT
           e.thread_id,
           MAX(e.date) AS date,
           COUNT(*)::int AS message_count
         FROM emails e
-        WHERE e.user_id = ${userId}
-          AND e.thread_id IS NOT NULL
-          AND e.archived_at IS NULL
-          AND e.deleted_at IS NULL
-          ${tagCondition}
-          ${searchCondition}
+        WHERE ${matchingEmailsCondition(userId, filter)}
         GROUP BY e.thread_id
         ORDER BY MAX(e.date) DESC, e.thread_id
         LIMIT ${limit}
@@ -109,7 +75,21 @@ export async function GET(request: Request) {
       ORDER BY page.date DESC, page.thread_id
     `);
 
-    return NextResponse.json({ threads, page, limit, hasMore: threads.length === limit });
+    // totalMatching is null without a search: only a search offers to select
+    // every match, and the count scans all of the user's inbox emails.
+    const isSearch = !isEmptySearchQuery(parseSearchQuery(filter.q ?? ""));
+    const [threads, totalMatching] = await Promise.all([
+      threadsQuery,
+      isSearch ? countMatchingThreads(userId, filter) : null,
+    ]);
+
+    return NextResponse.json({
+      threads,
+      page,
+      limit,
+      hasMore: threads.length === limit,
+      totalMatching,
+    });
   } catch (error) {
     console.error("Error in /api/threads:", error);
     return NextResponse.json(

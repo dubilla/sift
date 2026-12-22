@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { formatEmailDate, parseFromHeader } from "@/lib/utils/email";
+import { isEmptySearchQuery, parseSearchQuery } from "@/lib/utils/search-query";
 import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
 import EmailMessage from "./EmailMessage";
 import { useBackgroundSync } from "@/lib/hooks/useBackgroundSync";
@@ -55,6 +56,34 @@ function buildGmailThreadUrl(threadId: string, userEmail: string): string {
   return `${base}${auth}#inbox/${threadId}`;
 }
 
+interface ThreadsPage {
+  threads: Thread[];
+  /** Null when the request had no search. */
+  totalMatching: number | null;
+}
+
+// The filter the listed threads came from, and how many more match beyond them.
+// Tracking the remainder rather than the total keeps it right as rows leave the list.
+interface LoadedFilter {
+  q: string;
+  tag: string | null;
+  unloadedCount: number;
+}
+
+function countUnloaded(data: ThreadsPage, offset: number): number {
+  if (data.totalMatching === null) return 0;
+  return Math.max(0, data.totalMatching - offset - data.threads.length);
+}
+
+function archiveToastMessage(archived: number, failed: number): string {
+  if (failed > 0) {
+    const total = archived + failed;
+    return `Archived ${archived.toLocaleString()} of ${total.toLocaleString()}. ${failed.toLocaleString()} couldn't be archived.`;
+  }
+  if (archived === 0) return "Nothing left to archive";
+  return `Archived ${archived.toLocaleString()} ${archived === 1 ? "thread" : "threads"}`;
+}
+
 export default function EmailList({ userEmail }: { userEmail: string }) {
   const timezone = useUserTimezone();
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -72,6 +101,10 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
   const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(new Set());
   const [lastClickedIndex, setLastClickedIndex] = useState<number | null>(null);
   const [bulkArchiving, setBulkArchiving] = useState(false);
+  const [loadedFilter, setLoadedFilter] = useState<LoadedFilter | null>(null);
+  const [allMatchingSelected, setAllMatchingSelected] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [filterModalOpen, setFilterModalOpen] = useState(false);
   const [selectedSender, setSelectedSender] = useState<{ email: string; name: string } | null>(null);
   const [asanaModalOpen, setAsanaModalOpen] = useState(false);
@@ -104,6 +137,9 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchMounted = useRef(false);
   const fetchSeq = useRef(0);
+  // Lets a slow bulk archive see the filter on screen when it finishes
+  const currentFilter = useRef({ q: searchQuery, tag: activeTagFilter });
+  currentFilter.current = { q: searchQuery, tag: activeTagFilter };
   const rowRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
 
   const { syncState, startSync } = useBackgroundSync();
@@ -207,8 +243,9 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     }
   };
 
-  const buildThreadsUrl = (pageNum: number, tag: string | null, q: string) => {
+  const buildThreadsUrl = (pageNum: number, tag: string | null, q: string, offset?: number) => {
     const params = new URLSearchParams({ page: String(pageNum), limit: "100" });
+    if (offset !== undefined) params.set("offset", String(offset));
     if (tag) params.set("tag", tag);
     if (q) params.set("q", q);
     return `/api/threads?${params.toString()}`;
@@ -224,13 +261,16 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     try {
       const tag = tagFilter !== undefined ? tagFilter : activeTagFilter;
       const q = query !== undefined ? query : searchQuery;
-      const response = await fetch(buildThreadsUrl(pageNum, tag, q));
+      // Resume from what's still listed: archived rows shift the later ones up
+      const offset = append ? threads.length : undefined;
+      const response = await fetch(buildThreadsUrl(pageNum, tag, q, offset));
       const data = await response.json();
       if (seq !== fetchSeq.current) return;
       if (data.threads) {
         setThreads(prev => append ? [...prev, ...data.threads] : data.threads);
         setHasMore(data.hasMore);
         setPage(pageNum);
+        setLoadedFilter({ q, tag, unloadedCount: countUnloaded(data, offset ?? 0) });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to fetch threads");
@@ -238,9 +278,14 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     }
   };
 
+  const clearSelection = () => {
+    setSelectedThreadIds(new Set());
+    setAllMatchingSelected(false);
+  };
+
   const handleTagFilterChange = async (tagName: string | null) => {
     setActiveTagFilter(tagName);
-    setSelectedThreadIds(new Set());
+    clearSelection();
     setPage(1);
     await fetchThreads(1, false, tagName);
   };
@@ -421,63 +466,110 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     }
   };
 
+  const allLoadedSelected =
+    threads.length > 0 && (allMatchingSelected || threads.every((t) => selectedThreadIds.has(t.threadId)));
+  const matchingCount = threads.length + (loadedFilter?.unloadedCount ?? 0);
+  const selectedCount = allMatchingSelected ? matchingCount : selectedThreadIds.size;
+  // While a new search or tag is still loading, the listed threads belong to the old one
+  const canSelectAllMatching =
+    allLoadedSelected &&
+    loadedFilter !== null &&
+    loadedFilter.unloadedCount > 0 &&
+    loadedFilter.q === searchQuery &&
+    loadedFilter.tag === activeTagFilter &&
+    !isEmptySearchQuery(parseSearchQuery(searchQuery));
+
   const handleCheckboxClick = (threadId: string, index: number, shiftKey: boolean) => {
+    // Changing one row after "select all matching" falls back to the listed threads
+    const next = new Set(allMatchingSelected ? threads.map((t) => t.threadId) : selectedThreadIds);
     if (shiftKey && lastClickedIndex !== null) {
       const start = Math.min(lastClickedIndex, index);
       const end = Math.max(lastClickedIndex, index);
-      const threadsInRange = threads.slice(start, end + 1);
-
-      setSelectedThreadIds((prev) => {
-        const next = new Set(prev);
-        threadsInRange.forEach((thread) => next.add(thread.threadId));
-        return next;
-      });
+      threads.slice(start, end + 1).forEach((thread) => next.add(thread.threadId));
+    } else if (next.has(threadId)) {
+      next.delete(threadId);
     } else {
-      setSelectedThreadIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(threadId)) {
-          next.delete(threadId);
-        } else {
-          next.add(threadId);
-        }
-        return next;
-      });
+      next.add(threadId);
     }
+    setSelectedThreadIds(next);
+    setAllMatchingSelected(false);
     setLastClickedIndex(index);
   };
 
   const handleSelectAll = () => {
-    if (selectedThreadIds.size === threads.length) {
-      setSelectedThreadIds(new Set());
+    if (allLoadedSelected) {
+      clearSelection();
     } else {
       setSelectedThreadIds(new Set(threads.map((t) => t.threadId)));
     }
   };
 
+  const showToast = (message: string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 6000);
+  };
+
+  const requestBulkArchive = async (
+    body: { threadIds: string[] } | { q: string; tag: string | null }
+  ): Promise<{ archivedThreadCount: number; failedThreadCount: number }> => {
+    const response = await fetch('/api/threads/bulk-archive', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!response.ok) {
+      throw new Error('Failed to bulk archive threads');
+    }
+
+    return response.json();
+  };
+
+  const refreshThreads = () =>
+    fetchThreads(1, false, currentFilter.current.tag, currentFilter.current.q);
+
+  const handleArchiveAllMatching = async () => {
+    if (!loadedFilter) return;
+
+    const { q, tag } = loadedFilter;
+    setBulkArchiving(true);
+
+    try {
+      const { archivedThreadCount, failedThreadCount } = await requestBulkArchive({ q, tag });
+      showToast(archiveToastMessage(archivedThreadCount, failedThreadCount));
+      window.dispatchEvent(new CustomEvent('emailArchived'));
+      if (currentFilter.current.q === q && currentFilter.current.tag === tag) clearSelection();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to bulk archive threads');
+      setTimeout(() => setError(null), 5000);
+    }
+
+    await refreshThreads();
+    setBulkArchiving(false);
+  };
+
   const handleBulkArchive = async () => {
+    if (allMatchingSelected) return handleArchiveAllMatching();
     if (selectedThreadIds.size === 0) return;
 
     setBulkArchiving(true);
     const threadIdsToArchive = Array.from(selectedThreadIds);
+    const listEmptied = allLoadedSelected && hasMore;
 
     const originalThreads = [...threads];
     setThreads((prev) => prev.filter((t) => !selectedThreadIds.has(t.threadId)));
-    setSelectedThreadIds(new Set());
+    clearSelection();
 
     try {
-      const response = await fetch('/api/threads/bulk-archive', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ threadIds: threadIdsToArchive }),
+      const { archivedThreadCount, failedThreadCount } = await requestBulkArchive({
+        threadIds: threadIdsToArchive,
       });
-
-      if (!response.ok) {
-        throw new Error('Failed to bulk archive threads');
-      }
-
+      showToast(archiveToastMessage(archivedThreadCount, failedThreadCount));
       window.dispatchEvent(new CustomEvent('emailArchived'));
+      if (failedThreadCount > 0 || listEmptied) await refreshThreads();
     } catch (err) {
       setThreads(originalThreads);
       setError(err instanceof Error ? err.message : 'Failed to bulk archive threads');
@@ -568,6 +660,7 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
           setThreads(data.threads);
           setHasMore(data.hasMore);
           setPage(1);
+          setLoadedFilter({ q: initialQuery, tag: null, unloadedCount: countUnloaded(data, 0) });
           setLoading(false);
           fetchTagStats();
 
@@ -630,7 +723,7 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
       url.searchParams.delete("q");
     }
     window.history.replaceState(window.history.state, "", url);
-    setSelectedThreadIds(new Set());
+    clearSelection();
     setLastClickedIndex(null);
     fetchThreads(1, false, undefined, searchQuery);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -746,36 +839,49 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     );
   }
 
+  const toastElement = toast && (
+    <div
+      role="status"
+      className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-3 rounded-lg bg-slate-900 text-white text-sm font-semibold shadow-lg"
+    >
+      {toast}
+    </div>
+  );
+
   if (threads.length === 0 && !searchQuery && !activeTagFilter) {
     return (
-      <div className="bg-white rounded-2xl shadow-lg border border-green-200 p-12 animate-slide-in">
-        <div className="text-center">
-          <div className="inline-flex items-center justify-center w-20 h-20 bg-green-500 rounded-full mb-4 shadow-lg">
-            <svg
-              className="w-10 h-10 text-white"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              strokeWidth={2.5}
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M5 13l4 4L19 7"
-              />
-            </svg>
+      <>
+        {toastElement}
+        <div className="bg-white rounded-2xl shadow-lg border border-green-200 p-12 animate-slide-in">
+          <div className="text-center">
+            <div className="inline-flex items-center justify-center w-20 h-20 bg-green-500 rounded-full mb-4 shadow-lg">
+              <svg
+                className="w-10 h-10 text-white"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                strokeWidth={2.5}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M5 13l4 4L19 7"
+                />
+              </svg>
+            </div>
+            <h2 className="text-3xl font-bold text-green-600 mb-2" style={{ letterSpacing: '-0.02em' }}>
+              Inbox Zero
+            </h2>
+            <p className="text-slate-600 text-base">All emails processed</p>
           </div>
-          <h2 className="text-3xl font-bold text-green-600 mb-2" style={{ letterSpacing: '-0.02em' }}>
-            Inbox Zero
-          </h2>
-          <p className="text-slate-600 text-base">All emails processed</p>
         </div>
-      </div>
+      </>
     );
   }
 
   return (
     <>
+      {toastElement}
       <SyncProgress
         currentCount={syncState.currentCount}
         totalCount={syncState.totalCount}
@@ -977,18 +1083,18 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
               <div className="flex items-center gap-2 sm:gap-3">
                 <input
                   type="checkbox"
-                  checked={selectedThreadIds.size === threads.length && threads.length > 0}
+                  checked={allLoadedSelected}
                   onChange={handleSelectAll}
                   className="w-4 h-4 text-blue-600 border-slate-300 rounded focus:ring-blue-500 cursor-pointer"
                   title="Select all"
                 />
                 <span className="text-xs sm:text-sm text-slate-700 font-semibold">
-                  {selectedThreadIds.size > 0
-                    ? `${selectedThreadIds.size} selected`
+                  {selectedCount > 0
+                    ? `${selectedCount.toLocaleString()} selected`
                     : 'Select all'}
                 </span>
               </div>
-              {selectedThreadIds.size > 0 && (
+              {selectedCount > 0 && (
                 <button
                   onClick={handleBulkArchive}
                   disabled={bulkArchiving}
@@ -1008,11 +1114,27 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
                     />
                   </svg>
                   <span>
-                    {bulkArchiving ? 'Archiving...' : `Archive ${selectedThreadIds.size}`}
+                    {bulkArchiving ? 'Archiving...' : `Archive ${selectedCount.toLocaleString()}`}
                   </span>
                 </button>
               )}
             </div>
+            {(allMatchingSelected || canSelectAllMatching) && (
+              <div className="mt-2 px-3 py-2 rounded-lg bg-blue-50 text-center text-xs sm:text-sm text-slate-700">
+                {allMatchingSelected
+                  ? `All ${matchingCount.toLocaleString()} threads matching this search are selected.`
+                  : `All ${threads.length.toLocaleString()} threads on this page are selected.`}{' '}
+                <button
+                  onClick={allMatchingSelected ? clearSelection : () => setAllMatchingSelected(true)}
+                  disabled={bulkArchiving}
+                  className="font-semibold text-blue-700 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {allMatchingSelected
+                    ? 'Clear selection'
+                    : `Select all ${matchingCount.toLocaleString()} threads matching this search`}
+                </button>
+              </div>
+            )}
           </div>
         )}
         <div className="divide-y divide-gray-200">
@@ -1021,7 +1143,7 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
           const isArchiving = archivingIds.has(thread.threadId);
           const isUnsubscribing = unsubscribingIds.has(thread.latestEmailId);
           const isExpanded = expandedThreads.has(thread.threadId);
-          const isSelected = selectedThreadIds.has(thread.threadId);
+          const isSelected = allMatchingSelected || selectedThreadIds.has(thread.threadId);
           const isHighlighted = highlightedIndex === index;
           return (
             <div
