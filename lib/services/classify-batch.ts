@@ -1,16 +1,134 @@
 import { db } from "@/db";
 import { emails, emailTags, tags } from "@/db/schema";
 import { classifyEmail, CONFIDENCE_THRESHOLD } from "@/lib/services/classifier";
-import { and, desc, eq, inArray, isNull, lt, notExists, or } from "drizzle-orm";
+import type { ClassificationOutcome, ClassificationResult } from "@/lib/services/classifier-types";
+import { DrizzleQueryError, and, desc, eq, inArray, isNull, lt, notExists, or } from "drizzle-orm";
 
 const CONCURRENCY = 5;
 const BACKLOG_BATCH_SIZE = 25;
+export const MAX_ATTEMPT_REASON_LENGTH = 500;
+
+/**
+ * Drizzle's query errors carry the SQL and its params as the message, which can
+ * quote email content and differs per row; the database's message is the cause.
+ */
+function errorMessage(err: unknown): string {
+  if (err instanceof DrizzleQueryError) {
+    return err.cause ? errorMessage(err.cause) : "Database query failed";
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Overwrite the latest classification attempt on the given emails. */
+export async function recordClassificationAttempt(
+  emailIds: string[],
+  outcome: ClassificationOutcome,
+  reason: string | null
+): Promise<void> {
+  if (emailIds.length === 0) return;
+  await db
+    .update(emails)
+    .set({
+      classificationAttemptedAt: new Date(),
+      classificationOutcome: outcome,
+      classificationReason: reason ? reason.slice(0, MAX_ATTEMPT_REASON_LENGTH) : null,
+    })
+    .where(inArray(emails.id, emailIds));
+}
+
+/** Record an attempt without letting a failed write mask the original problem. */
+async function recordAttemptSafely(
+  emailIds: string[],
+  outcome: ClassificationOutcome,
+  reason: string | null
+): Promise<void> {
+  try {
+    await recordClassificationAttempt(emailIds, outcome, reason);
+  } catch (err) {
+    console.error(`Failed to record ${outcome} classification attempt for ${emailIds.join(",")}`, err);
+  }
+}
+
+type EmailRow = typeof emails.$inferSelect;
+export type TagsByName = Map<string, { id: string }>;
+export type StoredClassification = {
+  outcome: ClassificationOutcome;
+  result: ClassificationResult | null;
+};
+
+/**
+ * Classify one email, store its tag, and record the attempt. Every result that
+ * names a known tag is stored, even below the threshold: readers hide
+ * low-confidence tags, and the stored row marks the email as attempted so
+ * backlog catch-up doesn't pay to re-classify it. Failures store no tag, so the
+ * email gets retried, but the attempt and its error are recorded. Never throws.
+ */
+export async function classifyAndStore(
+  email: EmailRow,
+  openaiApiKey: string,
+  userId: string,
+  tagsByName: TagsByName
+): Promise<StoredClassification> {
+  let result: ClassificationResult | null = null;
+  try {
+    result = await classifyEmail(
+      {
+        id: email.id,
+        subject: email.subject,
+        from: email.from,
+        to: email.to,
+        snippet: email.snippet,
+        hasUnsubscribe: email.hasUnsubscribe || false,
+        listId: email.listId,
+        isNoreply: email.isNoreply || false,
+        recipientCount: email.recipientCount || 1,
+      },
+      openaiApiKey,
+      userId
+    );
+
+    if (!result.tag) {
+      await recordAttemptSafely([email.id], "error", result.reason);
+      return { outcome: "error", result };
+    }
+
+    const tag = tagsByName.get(result.tag);
+    if (!tag) {
+      await recordAttemptSafely([email.id], "error", `Unknown tag: ${result.tag}`);
+      return { outcome: "error", result };
+    }
+
+    await db
+      .insert(emailTags)
+      .values({
+        id: crypto.randomUUID(),
+        emailId: email.id,
+        tagId: tag.id,
+        source: result.source,
+        confidence: result.confidence,
+      })
+      .onConflictDoNothing();
+
+    const outcome: ClassificationOutcome =
+      result.confidence >= CONFIDENCE_THRESHOLD ? "tagged" : "no_match";
+    await recordAttemptSafely(
+      [email.id],
+      outcome,
+      `${result.tag} via ${result.source} (${result.confidence.toFixed(2)}): ${result.reason}`
+    );
+    return { outcome, result };
+  } catch (err) {
+    console.error(`Classification failed for email ${email.id}`, err);
+    await recordAttemptSafely([email.id], "error", errorMessage(err));
+    return { outcome: "error", result };
+  }
+}
 
 /**
  * classified: stored at or above the confidence threshold (visible).
- * failed: nothing stored (LLM error, unknown tag, or exception), so the email
- * stays untagged and will be retried. The remainder were stored as hidden
- * low-confidence guesses.
+ * failed: nothing stored (skipped, LLM error, unknown tag, or exception), so
+ * the email stays untagged and will be retried. The remainder were stored as
+ * hidden low-confidence guesses.
  */
 export type BatchResult = { classified: number; failed: number; total: number };
 
@@ -23,65 +141,33 @@ export async function classifyEmailsBatch(
   const openaiApiKey = process.env.OPENAI_API_KEY;
   if (!openaiApiKey) {
     console.warn("classifyEmailsBatch: OPENAI_API_KEY not set, skipping");
+    await recordAttemptSafely(emailIds, "skipped", "OPENAI_API_KEY not set");
     return { classified: 0, failed: emailIds.length, total: emailIds.length };
   }
 
-  const toClassify = await db
-    .select()
-    .from(emails)
-    .where(and(eq(emails.userId, userId), inArray(emails.id, emailIds)));
+  let toClassify: EmailRow[];
+  let tagsByName: TagsByName;
+  try {
+    toClassify = await db
+      .select()
+      .from(emails)
+      .where(and(eq(emails.userId, userId), inArray(emails.id, emailIds)));
+    if (toClassify.length === 0) return { classified: 0, failed: 0, total: 0 };
 
-  if (toClassify.length === 0) return { classified: 0, failed: 0, total: 0 };
-
-  const allTags = await db.select().from(tags);
-  const tagsByName = new Map(allTags.map((t) => [t.name, t]));
+    const allTags = await db.select().from(tags);
+    tagsByName = new Map(allTags.map((t) => [t.name, t]));
+  } catch (err) {
+    await recordAttemptSafely(emailIds, "error", errorMessage(err));
+    throw err;
+  }
 
   let classifiedCount = 0;
   let failedCount = 0;
 
-  const classifyOne = async (email: (typeof toClassify)[number]) => {
-    try {
-      const result = await classifyEmail(
-        {
-          id: email.id,
-          subject: email.subject,
-          from: email.from,
-          to: email.to,
-          snippet: email.snippet,
-          hasUnsubscribe: email.hasUnsubscribe || false,
-          listId: email.listId,
-          isNoreply: email.isNoreply || false,
-          recipientCount: email.recipientCount || 1,
-        },
-        openaiApiKey,
-        userId
-      );
-
-      // Persist every successful result, even below the threshold: readers hide
-      // low-confidence tags, and the stored row marks the email as attempted so
-      // backlog catch-up doesn't pay to re-classify it. Failures (null tag)
-      // write nothing, so they get retried.
-      const tag = result.tag ? tagsByName.get(result.tag) : undefined;
-      if (!tag) {
-        failedCount++;
-        return;
-      }
-
-      await db
-        .insert(emailTags)
-        .values({
-          id: crypto.randomUUID(),
-          emailId: email.id,
-          tagId: tag.id,
-          source: result.source,
-          confidence: result.confidence,
-        })
-        .onConflictDoNothing();
-      if (result.confidence >= CONFIDENCE_THRESHOLD) classifiedCount++;
-    } catch (err) {
-      console.error(`classifyEmailsBatch: failed for email ${email.id}`, err);
-      failedCount++;
-    }
+  const classifyOne = async (email: EmailRow) => {
+    const { outcome } = await classifyAndStore(email, openaiApiKey, userId, tagsByName);
+    if (outcome === "tagged") classifiedCount++;
+    if (outcome === "error") failedCount++;
   };
 
   for (let i = 0; i < toClassify.length; i += CONCURRENCY) {

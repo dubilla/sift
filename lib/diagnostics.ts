@@ -1,6 +1,8 @@
 // Shared between the diagnostics API and the `sift` CLI, so keep this free of
 // server-only imports.
 
+import type { ClassificationOutcome } from "./services/classifier-types";
+
 const UNIT_MS = {
   m: 60 * 1000,
   h: 60 * 60 * 1000,
@@ -26,6 +28,13 @@ export interface HealthReport {
   window: { since: string; from: string; to: string };
   user_stats: { last_synced_at: string | null };
   emails: { ingested: number; tagged: number; untagged: number };
+  // Latest classification attempt of the emails ingested in the window
+  classification: {
+    attempted: number;
+    never_attempted: number;
+    errored: number;
+    top_errors: { message: string; count: number }[];
+  };
   classification_corrections: number;
   integration_tasks: { asana: number; todoist: number; crew: number };
   warnings: string[];
@@ -86,4 +95,11 @@ export interface EmailDetail {
   }[];
   activity: { id: string; action: string; createdAt: string }[];
   integrationTasks: IntegrationTaskRow[];
+  // reason is omitted for tagged/no_match unless ?content=1 (the classifier's
+  // explanation can quote the email)
+  classificationAttempt: {
+    attemptedAt: string | null;
+    outcome: ClassificationOutcome | null;
+    reason: string | null;
+  };
 }

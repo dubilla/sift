@@ -9,6 +9,7 @@ vi.mock("@/db", () => ({
   db: {
     select: vi.fn(),
     insert: vi.fn(),
+    update: vi.fn(),
   },
 }));
 
@@ -48,6 +49,7 @@ vi.mock("@/lib/services/classifier", () => ({
 }));
 
 vi.mock("drizzle-orm", () => ({
+  DrizzleQueryError: class extends Error {},
   eq: vi.fn((col, val) => ({ type: "eq", col, val })),
   and: vi.fn((...args) => ({ type: "and", args })),
   isNull: vi.fn((col) => ({ type: "isNull", col })),
@@ -127,7 +129,10 @@ function mockSelectChains({
   const mockValues = vi.fn(() => ({ onConflictDoNothing: mockOnConflictDoNothing }));
   vi.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
 
-  return { mockOnConflictDoNothing, mockValues };
+  const mockSet = vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) }));
+  vi.mocked(db.update).mockReturnValue({ set: mockSet } as any);
+
+  return { mockOnConflictDoNothing, mockValues, mockSet };
 }
 
 describe("POST /api/emails/classify", () => {
@@ -266,7 +271,7 @@ describe("POST /api/emails/classify", () => {
     vi.mocked(auth).mockResolvedValue({ user: { id: "user123" } } as any);
 
     const email2 = { ...MOCK_EMAIL, id: "email-2" };
-    mockSelectChains({ emailsToClassify: [MOCK_EMAIL, email2] });
+    const { mockSet } = mockSelectChains({ emailsToClassify: [MOCK_EMAIL, email2] });
 
     vi.mocked(classifyEmail)
       .mockRejectedValueOnce(new Error("OpenAI timeout"))
@@ -292,6 +297,11 @@ describe("POST /api/emails/classify", () => {
     const doneEvent = events.find((e) => e.type === "done");
     expect(doneEvent!.classified).toBe(1);
     expect(doneEvent!.total).toBe(2);
+
+    expect(mockSet).toHaveBeenCalledWith(
+      expect.objectContaining({ classificationOutcome: "error", classificationReason: "OpenAI timeout" })
+    );
+    expect(mockSet).toHaveBeenCalledWith(expect.objectContaining({ classificationOutcome: "tagged" }));
   });
 });
 

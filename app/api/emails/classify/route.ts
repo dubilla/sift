@@ -1,7 +1,8 @@
 import { getCurrentSession } from "@/lib/mobile-auth";
 import { db } from "@/db";
 import { emails, emailTags, tags } from "@/db/schema";
-import { classifyEmail, CONFIDENCE_THRESHOLD } from "@/lib/services/classifier";
+import { CONFIDENCE_THRESHOLD } from "@/lib/services/classifier";
+import { classifyAndStore } from "@/lib/services/classify-batch";
 import { eq, and, isNull, inArray, desc, sql, notExists, gte } from "drizzle-orm";
 
 export async function POST(request: Request) {
@@ -79,63 +80,16 @@ export async function POST(request: Request) {
         let classifiedCount = 0;
 
         for (const email of emailsToClassify) {
-          try {
-            const classification = await classifyEmail(
-              {
-                id: email.id,
-                subject: email.subject,
-                from: email.from,
-                to: email.to,
-                snippet: email.snippet,
-                hasUnsubscribe: email.hasUnsubscribe || false,
-                listId: email.listId,
-                isNoreply: email.isNoreply || false,
-                recipientCount: email.recipientCount || 1,
-              },
-              OPENAI_API_KEY!,
-              userId
-            );
-
-            // Persist below-threshold results too (hidden by readers) so the
-            // email counts as attempted and isn't re-classified.
-            if (classification.tag) {
-              const tag = tagsByName.get(classification.tag);
-
-              if (tag) {
-                await db
-                  .insert(emailTags)
-                  .values({
-                    id: crypto.randomUUID(),
-                    emailId: email.id,
-                    tagId: tag.id,
-                    source: classification.source,
-                    confidence: classification.confidence,
-                  })
-                  .onConflictDoNothing();
-
-                if (classification.confidence >= CONFIDENCE_THRESHOLD) classifiedCount++;
-              }
-            }
-
-            enqueue({
-              type: "progress",
-              classified: classifiedCount,
-              total,
-              emailId: email.id,
-              tag: classification.tag,
-              confidence: classification.confidence,
-            });
-          } catch (err) {
-            // Skip individual email errors, keep processing
-            enqueue({
-              type: "progress",
-              classified: classifiedCount,
-              total,
-              emailId: email.id,
-              tag: null,
-              confidence: 0,
-            });
-          }
+          const { outcome, result } = await classifyAndStore(email, OPENAI_API_KEY, userId, tagsByName);
+          if (outcome === "tagged") classifiedCount++;
+          enqueue({
+            type: "progress",
+            classified: classifiedCount,
+            total,
+            emailId: email.id,
+            tag: result?.tag ?? null,
+            confidence: result?.confidence ?? 0,
+          });
         }
 
         enqueue({ type: "done", classified: classifiedCount, total });

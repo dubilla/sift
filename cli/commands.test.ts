@@ -15,6 +15,12 @@ const report: HealthReport = {
   window: { since: "24h", from: "2026-10-10T12:00:00.000Z", to: "2026-10-11T12:00:00.000Z" },
   user_stats: { last_synced_at: "2026-10-11T11:30:00.000Z" },
   emails: { ingested: 40, tagged: 31, untagged: 9 },
+  classification: {
+    attempted: 38,
+    never_attempted: 2,
+    errored: 4,
+    top_errors: [{ message: 'insert or update on table "email_tags" violates foreign key constraint', count: 4 }],
+  },
   classification_corrections: 3,
   integration_tasks: { asana: 2, todoist: 0, crew: 1 },
   warnings: ["Last sync was more than 6h ago."],
@@ -95,6 +101,10 @@ describe("sift CLI", () => {
       expect(result.out).toMatch(/Emails ingested\s+40/);
       expect(result.out).toMatch(/untagged\s+9/);
       expect(result.out).toContain("! Last sync was more than 6h ago.");
+      expect(result.out).toMatch(/Classification attempted\s+38/);
+      expect(result.out).toMatch(/never attempted\s+2/);
+      expect(result.out).toMatch(/errored\s+4/);
+      expect(result.out).toMatch(/Top classification errors:\n\s+4\s+insert or update on table "email_tags"/);
     });
 
     it("prints raw JSON with --json and honors SIFT_API_URL", async () => {
@@ -271,6 +281,7 @@ describe("sift CLI", () => {
           createdAt: "2026-10-11T10:30:00.000Z",
         },
       ],
+      classificationAttempt: { attemptedAt: "2026-10-11T10:06:00.000Z", outcome: "tagged", reason: null },
     };
 
     it("requires exactly one id", async () => {
@@ -293,7 +304,23 @@ describe("sift CLI", () => {
       expect(result.out).toContain("archivable -> quick_action");
       expect(result.out).toContain("archive");
       expect(result.out).toContain("asana gid-1");
+      expect(result.out).toContain("2026-10-11T10:06:00.000Z tagged");
       expect(result.out).not.toContain("Subject");
+    });
+
+    it("prints the error of a failed classification attempt and never-attempted emails", async () => {
+      fetchMock.mockResolvedValueOnce(
+        Response.json({
+          ...detail,
+          classificationAttempt: { attemptedAt: "2026-10-11T10:06:00.000Z", outcome: "error", reason: "OpenAI timeout" },
+        })
+      );
+      expect((await run(["email", "e1"])).out).toContain("2026-10-11T10:06:00.000Z error: OpenAI timeout");
+
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ ...detail, classificationAttempt: { attemptedAt: null, outcome: null, reason: null } })
+      );
+      expect((await run(["email", "e1"])).out).toMatch(/Last classification attempt:\n\s+never attempted/);
     });
 
     it("sends content=1 with --show-content and prints content fields", async () => {

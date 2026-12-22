@@ -72,6 +72,9 @@ npm run sift -- logout                     # revokes the token server-side and d
 ```
 
 - `health` only ever shows the signed-in user's own data (`GET /api/diagnostics/health`, behind `withAuth`). It answers "is the pipeline producing results?", not "why did it fail?". Read its `warnings` first.
+- Every classification path (foreground sync, background sync, `POST /api/emails/classify`) stores the latest attempt on the email: `classification_attempted_at`, `classification_outcome` (`tagged` | `no_match` | `skipped` | `error`), and `classification_reason` (truncated to 500 chars; the error message for `error`/`skipped`). Only the latest attempt is kept, not a history. Without `OPENAI_API_KEY`, the sync paths record `skipped`; `POST /api/emails/classify` returns a 500 and records nothing.
+- `health` reports classification `attempted` / `never_attempted` / `errored` for emails ingested in the window, plus the top error messages. "Never attempted" means sync ingested the email but never reached the classifier (the 58f027d failure mode); it warns once such emails are over 15m old and have no tag. Emails ingested before attempts were recorded also count as never attempted, but tagged ones don't trigger the warning.
+- `email <id>` shows "Last classification attempt" (time, outcome, reason). The reason for `tagged`/`no_match` comes back only with `--show-content`, because it can quote the email; error and skipped reasons are always shown.
 - `SIFT_API_URL` picks the server (default: production). Use `SIFT_API_URL=http://localhost:3003` against `npm run dev`, or a preview deployment URL. Logins are stored per URL. Deployments behind Vercel deployment protection can't be reached; the CLI says so.
 - Exit code is non-zero when not logged in or the token is expired/revoked. Run `sift login` again.
 

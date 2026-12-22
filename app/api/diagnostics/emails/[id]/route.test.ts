@@ -74,6 +74,9 @@ function fixtures() {
           subject: "Secret subject",
           from: "boss@example.com",
           snippet: "Secret snippet",
+          classificationAttemptedAt: at("2026-10-11T10:06:00Z"),
+          classificationOutcome: "tagged",
+          classificationReason: "archivable via llm (0.90): Secret reason",
         },
       ],
     ],
@@ -221,5 +224,49 @@ describe("GET /api/diagnostics/emails/[id]", () => {
       snippet: "Secret snippet",
     });
     expect(body.integrationTasks[0].taskName).toBe("Secret task");
+    expect(body.classificationAttempt.reason).toBe("archivable via llm (0.90): Secret reason");
+  });
+
+  it("returns the latest classification attempt", async () => {
+    mockDb(fixtures());
+
+    const body = await (await call("e1")).json();
+
+    expect(body.classificationAttempt).toEqual({
+      attemptedAt: "2026-10-11T10:06:00.000Z",
+      outcome: "tagged",
+      reason: null,
+    });
+  });
+
+  it("always shows the reason for errored and skipped attempts", async () => {
+    for (const [outcome, reason] of [
+      ["error", "Classification failed: OpenAI API error: 401"],
+      ["skipped", "OPENAI_API_KEY not set"],
+    ]) {
+      const data = fixtures();
+      const [email] = data.get(emails) as Record<string, unknown>[];
+      Object.assign(email, { classificationOutcome: outcome, classificationReason: reason });
+      mockDb(data);
+
+      const body = await (await call("e1")).json();
+
+      expect(body.classificationAttempt).toEqual({ attemptedAt: "2026-10-11T10:06:00.000Z", outcome, reason });
+    }
+  });
+
+  it("reports an email that was never attempted", async () => {
+    const data = fixtures();
+    const [email] = data.get(emails) as Record<string, unknown>[];
+    Object.assign(email, {
+      classificationAttemptedAt: null,
+      classificationOutcome: null,
+      classificationReason: null,
+    });
+    mockDb(data);
+
+    const body = await (await call("e1")).json();
+
+    expect(body.classificationAttempt).toEqual({ attemptedAt: null, outcome: null, reason: null });
   });
 });
