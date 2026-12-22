@@ -21,6 +21,8 @@ vi.mock("@/lib/services/token", () => ({
 vi.mock("@/db/schema", () => ({
   emails: {
     id: "id",
+    externalId: "externalId",
+    userId: "userId",
     threadId: "threadId",
     archivedAt: "archivedAt",
     deletedAt: "deletedAt",
@@ -35,6 +37,7 @@ vi.mock("@/db/schema", () => ({
 }));
 
 vi.mock("drizzle-orm", () => ({
+  eq: vi.fn((col, val) => ({ type: "eq", col, val })),
   inArray: vi.fn((col, vals) => ({ type: "inArray", col, vals })),
   and: vi.fn((...args) => ({ type: "and", args })),
   isNull: vi.fn((col) => ({ type: "isNull", col })),
@@ -43,6 +46,7 @@ vi.mock("drizzle-orm", () => ({
 import { auth } from "@/auth";
 import { db } from "@/db";
 import { getValidAccessToken } from "@/lib/services/token";
+import { createFakeEmailDb, emailRow } from "@/lib/test-utils/fake-email-db";
 
 global.fetch = vi.fn();
 
@@ -148,7 +152,9 @@ describe("/api/threads/bulk-archive", () => {
 
     vi.mocked(db.update).mockImplementation(mockUpdate);
     mockUpdate.mockReturnValue({ set: mockSet });
-    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
+    mockSet.mockReturnValue({
+      where: vi.fn(() => ({ returning: vi.fn().mockResolvedValue(mockEmails) })),
+    });
 
     vi.mocked(db.insert).mockImplementation(mockInsert);
     mockInsert.mockReturnValue({ values: mockValues });
@@ -206,7 +212,9 @@ describe("/api/threads/bulk-archive", () => {
 
     vi.mocked(db.update).mockImplementation(mockUpdate);
     mockUpdate.mockReturnValue({ set: mockSet });
-    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
+    mockSet.mockReturnValue({
+      where: vi.fn(() => ({ returning: vi.fn().mockResolvedValue(mockEmails) })),
+    });
 
     vi.mocked(db.insert).mockImplementation(mockInsert);
     mockInsert.mockReturnValue({ values: mockValues });
@@ -252,7 +260,9 @@ describe("/api/threads/bulk-archive", () => {
 
     vi.mocked(db.update).mockImplementation(mockUpdate);
     mockUpdate.mockReturnValue({ set: mockSet });
-    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
+    mockSet.mockReturnValue({
+      where: vi.fn(() => ({ returning: vi.fn().mockResolvedValue(mockEmails) })),
+    });
 
     vi.mocked(global.fetch).mockResolvedValue({
       ok: false,
@@ -294,7 +304,9 @@ describe("/api/threads/bulk-archive", () => {
 
     vi.mocked(db.update).mockImplementation(mockUpdate);
     mockUpdate.mockReturnValue({ set: mockSet });
-    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
+    mockSet.mockReturnValue({
+      where: vi.fn(() => ({ returning: vi.fn().mockResolvedValue(mockEmails) })),
+    });
 
     vi.mocked(db.insert).mockImplementation(mockInsert);
     mockInsert.mockReturnValue({ values: mockValues });
@@ -341,7 +353,9 @@ describe("/api/threads/bulk-archive", () => {
 
     vi.mocked(db.update).mockImplementation(mockUpdate);
     mockUpdate.mockReturnValue({ set: mockSet });
-    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
+    mockSet.mockReturnValue({
+      where: vi.fn(() => ({ returning: vi.fn().mockResolvedValue(mockEmails) })),
+    });
 
     vi.mocked(db.insert).mockImplementation(mockInsert);
     mockInsert.mockReturnValue({ values: mockValues });
@@ -373,5 +387,108 @@ describe("/api/threads/bulk-archive", () => {
         }),
       ])
     );
+  });
+
+  describe("which emails are touched", () => {
+    const archive = (threadIds: string[]) =>
+      POST(
+        new NextRequest("http://localhost:3000/api/threads/bulk-archive", {
+          method: "POST",
+          body: JSON.stringify({ threadIds }),
+        })
+      );
+
+    beforeEach(() => {
+      vi.mocked(auth).mockResolvedValue({ user: { id: "user-id" } } as any);
+      vi.mocked(getValidAccessToken).mockResolvedValue("valid-token");
+      vi.mocked(global.fetch).mockResolvedValue({ ok: true } as Response);
+    });
+
+    it("returns 404 and changes nothing for another user's thread", async () => {
+      const { rows, activity } = createFakeEmailDb([
+        emailRow({ id: "theirs", userId: "other-user" }),
+      ]);
+
+      const response = await archive(["thread-1"]);
+
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "No emails found for the specified threads" });
+      expect(rows[0].archivedAt).toBeNull();
+      expect(activity).toEqual([]);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("archives only the caller's emails when a thread ID is shared", async () => {
+      const { rows, activity } = createFakeEmailDb([
+        emailRow({ id: "mine" }),
+        emailRow({ id: "theirs", userId: "other-user" }),
+      ]);
+
+      const response = await archive(["thread-1"]);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ success: true, archivedCount: 1 });
+      expect(rows[0].archivedAt).toBeInstanceOf(Date);
+      expect(rows[1].archivedAt).toBeNull();
+      expect(activity.map((entry) => entry.emailId)).toEqual(["mine"]);
+    });
+
+    it("marks nothing archived and logs nothing when Gmail fails", async () => {
+      const { rows, activity } = createFakeEmailDb([emailRow({ id: "mine" })]);
+      vi.mocked(global.fetch).mockResolvedValue({ ok: false, status: 500 } as Response);
+
+      const response = await archive(["thread-1"]);
+
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: "Failed to bulk archive threads" });
+      expect(rows[0].archivedAt).toBeNull();
+      expect(activity).toEqual([]);
+    });
+
+    it("leaves already-archived, deleted and mid-request emails alone", async () => {
+      const archivedEarlier = new Date("2024-01-01T00:00:00Z");
+      const { rows, activity } = createFakeEmailDb([
+        emailRow({ id: "selected" }),
+        emailRow({ id: "archived", archivedAt: archivedEarlier }),
+        emailRow({ id: "deleted", deletedAt: new Date() }),
+        emailRow({ id: "archived-mid-request" }),
+      ]);
+      vi.mocked(global.fetch).mockImplementation(async () => {
+        rows[3].archivedAt = archivedEarlier;
+        rows.push(emailRow({ id: "arrived-mid-request" }));
+        return { ok: true } as Response;
+      });
+
+      const response = await archive(["thread-1"]);
+
+      expect(response.status).toBe(200);
+      expect(
+        Object.fromEntries(rows.map((row) => [row.id, row.archivedAt]))
+      ).toEqual({
+        selected: expect.any(Date),
+        archived: archivedEarlier,
+        deleted: null,
+        "archived-mid-request": archivedEarlier,
+        "arrived-mid-request": null,
+      });
+      expect(rows[0].archivedAt).not.toEqual(archivedEarlier);
+      expect(activity.map((entry) => entry.emailId)).toEqual(["selected"]);
+    });
+
+    it("succeeds without logging again when a concurrent request archived everything", async () => {
+      const { rows, activity } = createFakeEmailDb([emailRow({ id: "mine" })]);
+      const archivedEarlier = new Date("2024-01-01T00:00:00Z");
+      vi.mocked(global.fetch).mockImplementation(async () => {
+        rows[0].archivedAt = archivedEarlier;
+        return { ok: true } as Response;
+      });
+
+      const response = await archive(["thread-1"]);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ success: true, archivedCount: 1 });
+      expect(rows[0].archivedAt).toEqual(archivedEarlier);
+      expect(activity).toEqual([]);
+    });
   });
 });
