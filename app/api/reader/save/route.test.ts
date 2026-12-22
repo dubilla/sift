@@ -195,6 +195,58 @@ describe("POST /api/reader/save", () => {
     expect(call.html).toBe("<pre>Hello &lt;world&gt;</pre>");
   });
 
+  it("saves only the given link, without fetching the email body", async () => {
+    vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as never);
+    queueSelectResults(
+      [{ userId: "u1", accessToken: "rwsk_x" }],
+      [{ id: "e1", userId: "u1", externalId: "gmail-msg-1" }]
+    );
+    vi.mocked(saveToReader).mockResolvedValue({
+      id: "doc-2",
+      url: "https://read.readwise.io/read/doc-2",
+    });
+    const insertValues = vi.fn().mockResolvedValue({});
+    vi.mocked(db.insert).mockReturnValue({ values: insertValues } as never);
+
+    const res = await POST(
+      makeRequest({ emailId: "e1", url: "https://blog.example/post" })
+    );
+
+    expect(res.status).toBe(200);
+    expect(saveToReader).toHaveBeenCalledWith("rwsk_x", {
+      url: "https://blog.example/post",
+      location: "new",
+    });
+    expect(getFullEmail).not.toHaveBeenCalled();
+    expect(insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: "u1",
+        action: "save_link_to_reader",
+        emailId: "e1",
+      })
+    );
+  });
+
+  it("does not save a link for an email the user does not own", async () => {
+    vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as never);
+    queueSelectResults([{ userId: "u1", accessToken: "rwsk_x" }], []);
+    const res = await POST(
+      makeRequest({ emailId: "e-other", url: "https://blog.example/post" })
+    );
+    expect(res.status).toBe(404);
+    expect(saveToReader).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "not a url", "javascript:alert(1)", "mailto:a@b.c", 5, null])(
+    "returns 400 for invalid url %j",
+    async (url) => {
+      vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as never);
+      const res = await POST(makeRequest({ emailId: "e1", url }));
+      expect(res.status).toBe(400);
+      expect(saveToReader).not.toHaveBeenCalled();
+    }
+  );
+
   it("returns 500 when Reader API fails", async () => {
     vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as never);
     queueSelectResults(
