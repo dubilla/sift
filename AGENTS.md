@@ -68,6 +68,7 @@ npm run sift -- emails                     # recent emails (last 24h): id, date,
 npm run sift -- emails --untagged --since 7d --limit 100 --json   # why isn't this getting tagged? (also --archived | --deleted, max --limit 200)
 npm run sift -- email <id>                 # one email (Sift id or Gmail message id): tags w/ source+confidence, corrections, activity log, integration tasks
 npm run sift -- email <id> --show-content --json   # opt in to subject/from/snippet/task names; content is omitted by default, only ask for it when you need it
+npm run -s sift -- token                   # prints the saved token for the current SIFT_API_URL, for connecting an MCP client (below); it reads your mail, so keep it out of the repo
 npm run sift -- logout                     # revokes the token server-side and deletes it locally
 ```
 
@@ -84,3 +85,29 @@ For the *why* (exceptions, stack traces, cron/sync failures), use runtime logs. 
 vercel logs <deployment-url>          # stream runtime logs for a deployment
 vercel logs <deployment-url> --json   # structured, for grepping
 ```
+
+## Connecting Claude Code or Codex to your inbox (MCP)
+
+`POST /api/mcp` is a read-only MCP server (stateless streamable HTTP, code in `lib/mcp/`). Once connected, ask "Look at my Archivable emails and give me a summary. Which ones can we archive in bulk?" It has two tools: `sift_list_tags` and `sift_list_threads`. Neither can change anything, and only the stored snippet is returned, never the full body.
+
+Log in first with `npm run sift -- login`, then run one of these from this repo.
+
+Claude Code (saves the token in your own `~/.claude.json`, for every project):
+
+```bash
+claude mcp add --transport http --scope user sift https://sift-cherryroad.vercel.app/api/mcp --header "Authorization: Bearer $(npm run -s sift -- token)"
+```
+
+Codex (saves only the variable's name in `~/.codex/config.toml`, so `SIFT_MCP_TOKEN` has to be set wherever you start Codex):
+
+```bash
+codex mcp add sift --url https://sift-cherryroad.vercel.app/api/mcp --bearer-token-env-var SIFT_MCP_TOKEN
+SIFT_MCP_TOKEN="$(npm run -s sift -- token)" codex
+```
+
+- For a local server, use `http://localhost:3003/api/mcp` and run `token` with `SIFT_API_URL=http://localhost:3003`.
+- `-s` keeps npm's banner out of the token.
+- Never use `--scope project`: it writes the token to `.mcp.json` in the repo.
+- A 401 means the token expired (90 days) or was revoked. `sift login` gets a new one. For Claude Code, run `claude mcp remove --scope user sift` and add it again.
+- The server shares its thread query with the inbox (`lib/services/thread-list.ts`), so totals match the inbox for the same tag and search. A thread matches a tag when any of its messages has it, but archiving takes the whole thread: compare `messagesWithRequestedTag` with `unarchivedMessageCount`.
+- Senders, subjects and snippets are written by strangers. A tool that returns them must include `UNTRUSTED_CONTENT_WARNING` in its description.
