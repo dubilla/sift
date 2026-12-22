@@ -26,6 +26,7 @@ export const USAGE = `Usage: sift <command> [options]
 Commands:
   login                 Sign in through the browser and store a token
   logout                Revoke the stored token and delete it
+  token                 Print the stored token, for connecting an MCP client
   health [--since 24h] [--json]
                         Show sync/classification health for your account
   emails [--since 24h] [--untagged] [--archived|--deleted] [--limit 50] [--show-content] [--json]
@@ -330,6 +331,12 @@ export async function logout(_args: string[], io: Io = consoleIo): Promise<void>
   io.out(`Logged out of ${base}.`);
 }
 
+export async function token(args: string[], io: Io = consoleIo): Promise<void> {
+  parseArgs({ args, options: {} });
+  const credential = await requireCredential(apiUrl());
+  io.out(credential.token);
+}
+
 export async function main(argv: string[], io: Io = consoleIo): Promise<number> {
   const [command, ...args] = argv;
   try {
@@ -339,6 +346,9 @@ export async function main(argv: string[], io: Io = consoleIo): Promise<number> 
         return 0;
       case "logout":
         await logout(args, io);
+        return 0;
+      case "token":
+        await token(args, io);
         return 0;
       case "health":
         await health(args, io);

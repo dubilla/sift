@@ -52,6 +52,42 @@ describe("sift CLI", () => {
     vi.unstubAllEnvs();
   });
 
+  describe("token", () => {
+    it("prints only the token saved for the current SIFT_API_URL", async () => {
+      vi.stubEnv("SIFT_API_URL", "http://localhost:3003/");
+
+      const result = await run(["token"]);
+
+      expect(result).toEqual({ exitCode: 0, out: "sift_mobile_abc", err: "" });
+      expect(loadCredential).toHaveBeenCalledWith("http://localhost:3003");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("prints nothing to stdout when not logged in", async () => {
+      vi.mocked(loadCredential).mockResolvedValue(null);
+
+      const result = await run(["token"]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.out).toBe("");
+      expect(result.err).toContain("sift login");
+    });
+
+    it("refuses an expired token", async () => {
+      vi.mocked(loadCredential).mockResolvedValue({
+        token: "sift_mobile_abc",
+        expiresAt: "2000-01-01T00:00:00.000Z",
+        email: "me@example.com",
+      });
+
+      const result = await run(["token"]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.out).toBe("");
+      expect(result.err).toContain("expired");
+    });
+  });
+
   describe("health", () => {
     it("fails with a login hint when not logged in", async () => {
       vi.mocked(loadCredential).mockResolvedValue(null);

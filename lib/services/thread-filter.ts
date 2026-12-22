@@ -16,6 +16,26 @@ export function isEmptyThreadFilter({ q, tag }: ThreadFilter): boolean {
   return !tag && isEmptySearchQuery(parseSearchQuery(q ?? ""));
 }
 
+/** Pseudo-tag for emails without a visible tag. */
+export const UNCLASSIFIED_TAG = "unclassified";
+
+/** Whether an email, in a query over `emails e`, visibly carries the tag. */
+export function hasTagCondition(tag: string): SQL {
+  return tag === UNCLASSIFIED_TAG
+    ? sql`NOT EXISTS (
+            SELECT 1 FROM email_tags et
+            WHERE et.email_id = e.id AND et.confidence >= 0.7
+          )`
+    : sql`EXISTS (
+            SELECT 1
+            FROM email_tags et
+            JOIN tags t ON t.id = et.tag_id
+            WHERE et.email_id = e.id
+              AND t.name = ${tag}
+              AND et.confidence >= 0.7
+          )`;
+}
+
 /**
  * Conditions selecting the user's inbox emails that match the filter, for a
  * query over `emails e`. A thread matches when any of its emails does. The
@@ -23,22 +43,7 @@ export function isEmptyThreadFilter({ q, tag }: ThreadFilter): boolean {
  * on what a search matches.
  */
 export function matchingEmailsCondition(userId: string, { q, tag }: ThreadFilter): SQL {
-  const tagCondition =
-    tag === "unclassified"
-      ? sql`AND NOT EXISTS (
-            SELECT 1 FROM email_tags et
-            WHERE et.email_id = e.id AND et.confidence >= 0.7
-          )`
-      : tag
-      ? sql`AND EXISTS (
-            SELECT 1
-            FROM email_tags et
-            JOIN tags t ON t.id = et.tag_id
-            WHERE et.email_id = e.id
-              AND t.name = ${tag}
-              AND et.confidence >= 0.7
-          )`
-      : sql``;
+  const tagCondition = tag ? sql`AND ${hasTagCondition(tag)}` : sql``;
 
   const parsedQuery = parseSearchQuery(q ?? "");
   const contains = (term: string) => `%${escapeLikePattern(term)}%`;

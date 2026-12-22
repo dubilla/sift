@@ -1,0 +1,63 @@
+import { NextResponse } from "next/server";
+import { withAuth } from "@/lib/api/with-auth";
+import { JSON_RPC_ERRORS, jsonRpcError } from "@/lib/mcp/jsonrpc";
+import { handleMcpMessage, SUPPORTED_PROTOCOL_VERSIONS } from "@/lib/mcp/server";
+
+export const dynamic = "force-dynamic";
+
+function badRequest(code: number, message: string) {
+  return NextResponse.json(jsonRpcError(null, code, message), { status: 400 });
+}
+
+const handleRequest = withAuth(async (request, user) => {
+  const version = request.headers.get("mcp-protocol-version");
+  if (version && !SUPPORTED_PROTOCOL_VERSIONS.includes(version)) {
+    return badRequest(JSON_RPC_ERRORS.invalidRequest, `Unsupported MCP protocol version: ${version}`);
+  }
+
+  let message: unknown;
+  try {
+    message = await request.json();
+  } catch {
+    return badRequest(JSON_RPC_ERRORS.parse, "Request body is not valid JSON.");
+  }
+  if (Array.isArray(message)) {
+    return badRequest(
+      JSON_RPC_ERRORS.invalidRequest,
+      "Batches aren't supported; send one message per request."
+    );
+  }
+
+  const response = await handleMcpMessage(message, user.id);
+  if (response === null) return new NextResponse(null, { status: 202 });
+  return NextResponse.json(response, { status: response.id === null ? 400 : 200 });
+});
+
+/**
+ * Read-only MCP server (streamable HTTP). Stateless: every POST carries one
+ * JSON-RPC message and gets one JSON response, with no session or SSE stream.
+ */
+export async function POST(request: Request) {
+  const response = await handleRequest(request);
+  if (response.status !== 401) return response;
+  // MCP clients parse the body as JSON-RPC, so withAuth's plain one won't do.
+  return NextResponse.json(
+    jsonRpcError(
+      null,
+      JSON_RPC_ERRORS.unauthorized,
+      "Missing, expired or revoked Sift token. Run `npm run sift -- login`, then reconnect with the new token."
+    ),
+    { status: 401, headers: { "WWW-Authenticate": "Bearer" } }
+  );
+}
+
+// The transport has servers without an SSE stream or sessions answer 405.
+function methodNotAllowed() {
+  return NextResponse.json(
+    jsonRpcError(null, JSON_RPC_ERRORS.invalidRequest, "This MCP server only accepts POST."),
+    { status: 405, headers: { Allow: "POST" } }
+  );
+}
+
+export const GET = methodNotAllowed;
+export const DELETE = methodNotAllowed;
