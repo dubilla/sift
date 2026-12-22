@@ -59,11 +59,13 @@ export function createFakeEmailDb(rows: EmailRow[]) {
 
   vi.mocked(db.update).mockReset().mockImplementation((() => ({
     set: (values: Partial<EmailRow>) => ({
-      where: async (condition: Condition) => {
-        rows
-          .filter((row) => matches(row, condition))
-          .forEach((row) => Object.assign(row, values));
-      },
+      where: (condition: Condition) => ({
+        returning: async () => {
+          const updated = rows.filter((row) => matches(row, condition));
+          updated.forEach((row) => Object.assign(row, values));
+          return updated.map((row) => ({ id: row.id }));
+        },
+      }),
     }),
   })) as any);
 

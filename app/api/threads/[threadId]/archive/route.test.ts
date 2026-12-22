@@ -228,7 +228,9 @@ describe("POST /api/threads/[threadId]/archive", () => {
     vi.mocked(db.select).mockReturnValue({ from: mockFrom } as any);
     vi.mocked(batchArchiveEmails).mockResolvedValue(undefined);
 
-    const mockUpdateWhere = vi.fn().mockResolvedValue(undefined);
+    const mockUpdateWhere = vi.fn(() => ({
+      returning: vi.fn().mockResolvedValue(mockThreadEmails),
+    }));
     const mockUpdateSet = vi.fn(() => ({ where: mockUpdateWhere }));
     vi.mocked(db.update).mockReturnValue({ set: mockUpdateSet } as any);
 
@@ -385,9 +387,22 @@ describe("POST /api/threads/[threadId]/archive", () => {
         "arrived-mid-request": null,
       });
       expect(rows[0].archivedAt).not.toEqual(archivedEarlier);
-      expect(activity.map((entry) => entry.emailId)).not.toContain(
-        "arrived-mid-request"
-      );
+      expect(activity.map((entry) => entry.emailId)).toEqual(["selected"]);
+    });
+
+    it("succeeds without logging again when a concurrent request archived everything", async () => {
+      const { rows, activity } = createFakeEmailDb([emailRow({ id: "mine" })]);
+      const archivedEarlier = new Date("2024-01-01T00:00:00Z");
+      vi.mocked(batchArchiveEmails).mockImplementation(async () => {
+        rows[0].archivedAt = archivedEarlier;
+      });
+
+      const response = await archive("thread-1");
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ success: true, archivedCount: 1 });
+      expect(rows[0].archivedAt).toEqual(archivedEarlier);
+      expect(activity).toEqual([]);
     });
   });
 });

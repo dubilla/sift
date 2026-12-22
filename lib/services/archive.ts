@@ -6,7 +6,9 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 
 /**
  * Archives the user's unarchived, non-deleted emails in the given threads and
- * returns how many there were (0 when none of the threads has any).
+ * returns how many there were (0 when none of the threads has any). The count
+ * includes emails a concurrent request archived first: they are archived, so
+ * the caller succeeded.
  *
  * Gmail goes first: if it or the token refresh throws, the error propagates and
  * nothing is written to the database.
@@ -39,8 +41,8 @@ export async function archiveThreads(
   );
 
   // The isNull check keeps the original archivedAt on rows that a concurrent
-  // request archived during the Gmail call.
-  await db
+  // request archived during the Gmail call, and leaves logging them to it.
+  const archived = await db
     .update(emails)
     .set({ archivedAt: new Date() })
     .where(
@@ -51,16 +53,19 @@ export async function archiveThreads(
         ),
         isNull(emails.archivedAt)
       )
-    );
+    )
+    .returning({ id: emails.id });
 
-  await db.insert(activityLog).values(
-    threadEmails.map((email) => ({
-      id: crypto.randomUUID(),
-      userId,
-      action: "archive" as const,
-      emailId: email.id,
-    }))
-  );
+  if (archived.length > 0) {
+    await db.insert(activityLog).values(
+      archived.map((email) => ({
+        id: crypto.randomUUID(),
+        userId,
+        action: "archive" as const,
+        emailId: email.id,
+      }))
+    );
+  }
 
   return threadEmails.length;
 }
