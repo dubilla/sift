@@ -2,6 +2,7 @@ import { db } from "@/db";
 import { getCurrentSession } from "@/lib/mobile-auth";
 import { sql } from "drizzle-orm";
 import { countMatchingThreads, matchingEmailsCondition } from "@/lib/services/thread-filter";
+import { isEmptySearchQuery, parseSearchQuery } from "@/lib/utils/search-query";
 import { NextResponse } from "next/server";
 
 export async function GET(request: Request) {
@@ -74,9 +75,12 @@ export async function GET(request: Request) {
       ORDER BY page.date DESC, page.thread_id
     `);
 
+    // totalMatching is null without a search: only a search offers to select
+    // every match, and the count scans all of the user's inbox emails.
+    const isSearch = !isEmptySearchQuery(parseSearchQuery(filter.q ?? ""));
     const [threads, totalMatching] = await Promise.all([
       threadsQuery,
-      countMatchingThreads(userId, filter),
+      isSearch ? countMatchingThreads(userId, filter) : null,
     ]);
 
     return NextResponse.json({

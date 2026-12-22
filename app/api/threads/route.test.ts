@@ -250,6 +250,19 @@ describe("GET /api/threads", () => {
     expect(executedQuery().params).toEqual(expect.arrayContaining(count.params));
   });
 
+  it.each(["", "?tag=newsletter", "?q=%20", "?q=from:"])(
+    "doesn't count matches without a search (query string: '%s')",
+    async (queryString) => {
+      signIn();
+      vi.mocked(db.execute).mockResolvedValue([] as any);
+
+      const response = await GET(new Request(`http://localhost/api/threads${queryString}`));
+
+      expect((await response.json()).totalMatching).toBeNull();
+      expect(db.execute).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it("returns 500 on database error", async () => {
     signIn();
     vi.mocked(db.execute).mockRejectedValue(new Error("Database error"));

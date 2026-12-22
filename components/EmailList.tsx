@@ -58,7 +58,8 @@ function buildGmailThreadUrl(threadId: string, userEmail: string): string {
 
 interface ThreadsPage {
   threads: Thread[];
-  totalMatching: number;
+  /** Null when the request had no search. */
+  totalMatching: number | null;
 }
 
 // The filter the listed threads came from, and how many more match beyond them.
@@ -70,6 +71,7 @@ interface LoadedFilter {
 }
 
 function countUnloaded(data: ThreadsPage, offset: number): number {
+  if (data.totalMatching === null) return 0;
   return Math.max(0, data.totalMatching - offset - data.threads.length);
 }
 
