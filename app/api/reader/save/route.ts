@@ -16,6 +16,11 @@ function escapeHtml(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
+function isHttpUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  return ["http:", "https:"].includes(new URL(value).protocol);
+}
+
 export async function POST(request: Request) {
   try {
     const session = await getCurrentSession(request);
@@ -30,6 +35,15 @@ export async function POST(request: Request) {
     if (!emailId) {
       return NextResponse.json(
         { error: "emailId is required" },
+        { status: 400 }
+      );
+    }
+
+    const linkUrl: unknown = body.url;
+
+    if (linkUrl !== undefined && !isHttpUrl(linkUrl)) {
+      return NextResponse.json(
+        { error: "url must be a valid http(s) URL" },
         { status: 400 }
       );
     }
@@ -61,6 +75,25 @@ export async function POST(request: Request) {
 
     if (!email) {
       return NextResponse.json({ error: "Email not found" }, { status: 404 });
+    }
+
+    if (linkUrl !== undefined) {
+      const doc = await saveToReader(settings[0].accessToken, {
+        url: linkUrl,
+        location: "new",
+      });
+
+      await db.insert(activityLog).values({
+        id: crypto.randomUUID(),
+        userId: session.user.id,
+        action: "save_link_to_reader",
+        emailId,
+      });
+
+      return NextResponse.json({
+        success: true,
+        document: { id: doc.id, url: doc.url },
+      });
     }
 
     const accessToken = await getValidAccessTokenForProvider(
