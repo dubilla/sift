@@ -81,6 +81,21 @@ export interface IntegrationTaskRow {
   taskName?: string;
 }
 
+export interface ClassifyDryRun {
+  email: { id: string; externalId: string };
+  // tag is null when the classifier failed; reason then holds the error
+  proposed: {
+    tag: string | null;
+    source: "rule" | "llm" | "pattern";
+    confidence: number;
+    reason: string;
+  };
+  // What sync would have recorded for this result
+  outcome: "tagged" | "no_match" | "error";
+  threshold: number;
+  currentTags: EmailDetail["tags"];
+}
+
 export interface EmailDetail {
   email: Omit<EmailSummary, "tags" | "tasks"> & { createdAt: string };
   tags: { name: string; source: string; confidence: number | null; classifiedAt: string }[];

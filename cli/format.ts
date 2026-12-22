@@ -1,4 +1,4 @@
-import type { EmailDetail, EmailsReport, HealthReport } from "../lib/diagnostics";
+import type { ClassifyDryRun, EmailDetail, EmailsReport, HealthReport } from "../lib/diagnostics";
 
 function ago(iso: string, now: Date): string {
   const minutes = Math.round((now.getTime() - new Date(iso).getTime()) / 60000);
@@ -74,6 +74,27 @@ export function formatEmailsTable(report: EmailsReport): string {
   return [...table(headers, rows), "", `${report.count} email(s), last ${report.window.since}`].join("\n");
 }
 
+function tagLine(t: EmailDetail["tags"][number]): string {
+  const confidence = t.confidence === null ? "" : ` ${t.confidence.toFixed(2)}`;
+  return `${t.name} [${t.source}${confidence}] ${t.classifiedAt}`;
+}
+
+export function formatClassifyDryRun(dryRun: ClassifyDryRun): string {
+  const { proposed, outcome, threshold, currentTags } = dryRun;
+  const note =
+    outcome === "no_match" ? ` (below the ${threshold.toFixed(2)} threshold, so the tag stays hidden)` : "";
+  return [
+    `Dry run for ${dryRun.email.id}. Nothing was saved.`,
+    "",
+    "Proposed:",
+    `  ${proposed.tag ?? "(none)"} [${proposed.source} ${proposed.confidence.toFixed(2)}]${note}`,
+    `  ${proposed.reason}`,
+    "",
+    "Current tags:",
+    ...(currentTags.length ? currentTags.map((t) => `  ${tagLine(t)}`) : ["  (none)"]),
+  ].join("\n");
+}
+
 export function formatEmailDetail(detail: EmailDetail): string {
   const { email } = detail;
   const lines: string[] = [];
@@ -96,13 +117,7 @@ export function formatEmailDetail(detail: EmailDetail): string {
   const section = (title: string, items: string[]) => {
     lines.push("", `${title}:`, ...(items.length ? items.map((i) => `  ${i}`) : ["  (none)"]));
   };
-  section(
-    "Tags",
-    detail.tags.map((t) => {
-      const confidence = t.confidence === null ? "" : ` ${t.confidence.toFixed(2)}`;
-      return `${t.name} [${t.source}${confidence}] ${t.classifiedAt}`;
-    })
-  );
+  section("Tags", detail.tags.map(tagLine));
   const attempt = detail.classificationAttempt;
   section(
     "Last classification attempt",
