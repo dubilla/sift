@@ -20,6 +20,7 @@ vi.mock("@/db/schema", () => ({
   },
   emails: {
     id: "id",
+    externalId: "externalId",
     threadId: "threadId",
     userId: "userId",
     archivedAt: "archivedAt",
@@ -45,6 +46,7 @@ vi.mock("@/lib/services/token", () => ({
 
 vi.mock("drizzle-orm", () => ({
   eq: vi.fn((col, val) => ({ type: "eq", col, val })),
+  inArray: vi.fn((col, vals) => ({ type: "inArray", col, vals })),
   and: vi.fn((...args) => ({ type: "and", args })),
   isNull: vi.fn((col) => ({ type: "isNull", col })),
 }));
@@ -53,6 +55,7 @@ import { auth } from "@/auth";
 import { db } from "@/db";
 import { batchArchiveEmails } from "@/lib/services/gmail";
 import { getValidAccessToken } from "@/lib/services/token";
+import { createFakeEmailDb, emailRow } from "@/lib/test-utils/fake-email-db";
 
 describe("POST /api/threads/[threadId]/archive", () => {
   beforeEach(() => {
@@ -303,5 +306,88 @@ describe("POST /api/threads/[threadId]/archive", () => {
 
     expect(response.status).toBe(500);
     expect(data.error).toBe("Failed to archive thread");
+  });
+
+  describe("which emails are touched", () => {
+    const archive = (threadId: string) =>
+      POST(new Request("http://localhost"), { params: { threadId } });
+
+    beforeEach(() => {
+      vi.mocked(auth).mockResolvedValue({ user: { id: "user-id" } } as any);
+      vi.mocked(getValidAccessToken).mockResolvedValue("valid-token");
+      vi.mocked(batchArchiveEmails).mockResolvedValue(undefined);
+    });
+
+    it("returns 404 and changes nothing for another user's thread", async () => {
+      const { rows, activity } = createFakeEmailDb([
+        emailRow({ id: "theirs", userId: "other-user" }),
+      ]);
+
+      const response = await archive("thread-1");
+
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "Thread not found or already archived" });
+      expect(rows[0].archivedAt).toBeNull();
+      expect(activity).toEqual([]);
+      expect(batchArchiveEmails).not.toHaveBeenCalled();
+    });
+
+    it("archives only the caller's emails when a thread ID is shared", async () => {
+      const { rows, activity } = createFakeEmailDb([
+        emailRow({ id: "mine" }),
+        emailRow({ id: "theirs", userId: "other-user" }),
+      ]);
+
+      const response = await archive("thread-1");
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ success: true, archivedCount: 1 });
+      expect(rows[0].archivedAt).toBeInstanceOf(Date);
+      expect(rows[1].archivedAt).toBeNull();
+      expect(activity.map((entry) => entry.emailId)).toEqual(["mine"]);
+    });
+
+    it("marks nothing archived and logs nothing when Gmail fails", async () => {
+      const { rows, activity } = createFakeEmailDb([emailRow({ id: "mine" })]);
+      vi.mocked(batchArchiveEmails).mockRejectedValue(new Error("Gmail API error"));
+
+      const response = await archive("thread-1");
+
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: "Failed to archive thread" });
+      expect(rows[0].archivedAt).toBeNull();
+      expect(activity).toEqual([]);
+    });
+
+    it("leaves already-archived, deleted and mid-request emails alone", async () => {
+      const archivedEarlier = new Date("2024-01-01T00:00:00Z");
+      const { rows, activity } = createFakeEmailDb([
+        emailRow({ id: "selected" }),
+        emailRow({ id: "archived", archivedAt: archivedEarlier }),
+        emailRow({ id: "deleted", deletedAt: new Date() }),
+        emailRow({ id: "archived-mid-request" }),
+      ]);
+      vi.mocked(batchArchiveEmails).mockImplementation(async () => {
+        rows[3].archivedAt = archivedEarlier;
+        rows.push(emailRow({ id: "arrived-mid-request" }));
+      });
+
+      const response = await archive("thread-1");
+
+      expect(response.status).toBe(200);
+      expect(
+        Object.fromEntries(rows.map((row) => [row.id, row.archivedAt]))
+      ).toEqual({
+        selected: expect.any(Date),
+        archived: archivedEarlier,
+        deleted: null,
+        "archived-mid-request": archivedEarlier,
+        "arrived-mid-request": null,
+      });
+      expect(rows[0].archivedAt).not.toEqual(archivedEarlier);
+      expect(activity.map((entry) => entry.emailId)).not.toContain(
+        "arrived-mid-request"
+      );
+    });
   });
 });
