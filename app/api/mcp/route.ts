@@ -34,8 +34,8 @@ const handleRequest = withAuth(async (request, user) => {
 });
 
 /**
- * Read-only MCP server (streamable HTTP). Stateless: every POST carries one
- * JSON-RPC message and gets one JSON response, with no session or SSE stream.
+ * MCP server (streamable HTTP). Stateless: every POST carries one JSON-RPC
+ * message and gets one JSON response, with no session or SSE stream.
  */
 export async function POST(request: Request) {
   const response = await handleRequest(request);

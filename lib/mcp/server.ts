@@ -5,7 +5,7 @@ import {
   jsonRpcResult,
   type JsonRpcResponse,
 } from "./jsonrpc";
-import { InvalidToolParams, READ_ONLY_ANNOTATIONS, TOOLS, UNTRUSTED_CONTENT_WARNING } from "./tools";
+import { InvalidToolParams, ToolFailure, TOOLS, UNTRUSTED_CONTENT_WARNING } from "./tools";
 
 /** Newest first. */
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -13,8 +13,8 @@ export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03
 const INSTRUCTIONS =
   "Sift sorts the user's Gmail inbox by tag. Use sift_list_threads to read the live inbox and " +
   "sift_list_tags to see the tags and their sizes. When summarizing, number the threads so the user " +
-  "can refer to them. This server is read-only: it can't archive anything, so the user archives in " +
-  `Sift. ${UNTRUSTED_CONTENT_WARNING}`;
+  "can refer to them. When the user picks threads to archive, use sift_archive_threads; it changes " +
+  `their live Sift and Gmail inboxes. ${UNTRUSTED_CONTENT_WARNING}`;
 
 function negotiateProtocolVersion(params: unknown): string {
   const requested = isRecord(params) ? params.protocolVersion : undefined;
@@ -37,12 +37,12 @@ async function callTool(params: unknown, userId: string): Promise<unknown> {
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   } catch (error) {
     if (error instanceof InvalidToolParams) throw error;
+    if (error instanceof ToolFailure) {
+      return { content: [{ type: "text", text: error.message }], isError: true };
+    }
     // Database errors quote the query and its parameters, so they stay in the log.
     console.error(`MCP tool ${tool.name} failed:`, error);
-    return {
-      content: [{ type: "text", text: "Sift couldn't read the inbox. Try again in a moment." }],
-      isError: true,
-    };
+    return { content: [{ type: "text", text: tool.failureMessage }], isError: true };
   }
 }
 
@@ -69,12 +69,12 @@ export async function handleMcpMessage(message: unknown, userId: string): Promis
       return jsonRpcResult(id, {});
     case "tools/list":
       return jsonRpcResult(id, {
-        tools: TOOLS.map(({ name, title, description, inputSchema }) => ({
+        tools: TOOLS.map(({ name, title, description, inputSchema, annotations }) => ({
           name,
           title,
           description,
           inputSchema,
-          annotations: READ_ONLY_ANNOTATIONS,
+          annotations,
         })),
       });
     case "tools/call":

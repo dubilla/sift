@@ -88,7 +88,7 @@ vercel logs <deployment-url> --json   # structured, for grepping
 
 ## Connecting Claude Code or Codex to your inbox (MCP)
 
-`POST /api/mcp` is a read-only MCP server (stateless streamable HTTP, code in `lib/mcp/`). Once connected, ask "Look at my Archivable emails and give me a summary. Which ones can we archive in bulk?" It has two tools: `sift_list_tags` and `sift_list_threads`. Neither can change anything, and only the stored snippet is returned, never the full body.
+`POST /api/mcp` is an MCP server (stateless streamable HTTP, code in `lib/mcp/`). Once connected, ask "Look at my Archivable emails and give me a summary. Which ones can we archive in bulk?", then "Archive the first three of those." `sift_list_tags` and `sift_list_threads` only read, and return the stored snippet, never the full body. `sift_archive_threads` archives in Sift and Gmail. There is no undo tool, but archived mail stays in Gmail's All Mail.
 
 Log in first with `npm run sift -- login`, then run one of these from this repo.
 
@@ -110,4 +110,6 @@ SIFT_MCP_TOKEN="$(npm run -s sift -- token)" codex
 - Never use `--scope project`: it writes the token to `.mcp.json` in the repo.
 - A 401 means the token expired (90 days) or was revoked. `sift login` gets a new one. For Claude Code, run `claude mcp remove --scope user sift` and add it again.
 - The server shares its thread query with the inbox (`lib/services/thread-list.ts`), so totals match the inbox for the same tag and search. A thread matches a tag when any of its messages has it, but archiving takes the whole thread: compare `messagesWithRequestedTag` with `unarchivedMessageCount`.
+- `sift_archive_threads` takes 1 to 100 explicit `{ threadId, latestEmailId }` items from `sift_list_threads`, never a tag or search. A thread whose latest unarchived email is no longer `latestEmailId` is skipped as `changed`. `listThreads` and `archiveListedThreads` (`lib/services/archive.ts`) must pick the latest email in the same order (`date DESC, id DESC`), or unchanged threads get skipped.
+- Every tool sets its own `annotations`. A tool that changes anything sets `readOnlyHint: false`, and `destructiveHint: true` if it can't be undone here, so clients can ask for approval.
 - Senders, subjects and snippets are written by strangers. A tool that returns them must include `UNTRUSTED_CONTENT_WARNING` in its description.

@@ -6,8 +6,20 @@ export interface EmailRow {
   externalId: string;
   userId: string;
   threadId: string;
+  subject: string | null;
+  date: Date;
   archivedAt: Date | null;
   deletedAt: Date | null;
+}
+
+type Descending = { type: "desc"; col: "date" | "id" };
+
+function compare(a: EmailRow, b: EmailRow, order: Descending[]): number {
+  for (const { col } of order) {
+    if (a[col] > b[col]) return -1;
+    if (a[col] < b[col]) return 1;
+  }
+  return 0;
 }
 
 type Condition =
@@ -36,6 +48,8 @@ export function emailRow(row: Partial<EmailRow> & { id: string }): EmailRow {
     externalId: `gmail-${row.id}`,
     userId: "user-id",
     threadId: "thread-1",
+    subject: null,
+    date: new Date("2024-01-15T00:00:00Z"),
     archivedAt: null,
     deletedAt: null,
     ...row,
@@ -52,8 +66,12 @@ export function createFakeEmailDb(rows: EmailRow[]) {
 
   vi.mocked(db.select).mockReset().mockImplementation((() => ({
     from: () => ({
-      where: async (condition: Condition) =>
-        rows.filter((row) => matches(row, condition)).map((row) => ({ ...row })),
+      where: (condition: Condition) => {
+        const found = rows.filter((row) => matches(row, condition)).map((row) => ({ ...row }));
+        return Object.assign(Promise.resolve(found), {
+          orderBy: async (...order: Descending[]) => found.sort((a, b) => compare(a, b, order)),
+        });
+      },
     }),
   })) as any);
 

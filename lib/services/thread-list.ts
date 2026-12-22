@@ -76,7 +76,7 @@ export async function listThreads(
         AND e2.user_id = ${userId}
         AND e2.archived_at IS NULL
         AND e2.deleted_at IS NULL
-      ORDER BY e2.date DESC
+      ORDER BY e2.date DESC, e2.id DESC
       LIMIT 1
     ) latest
     LEFT JOIN LATERAL (
