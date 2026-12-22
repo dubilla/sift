@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { sql as rawSql, type SQL } from "drizzle-orm";
+import { DrizzleQueryError, sql as rawSql, type SQL } from "drizzle-orm";
 
 vi.mock("@/db", () => ({
   db: {
     select: vi.fn(),
     insert: vi.fn(),
+    update: vi.fn(),
   },
 }));
 
@@ -16,11 +17,17 @@ vi.mock("@/lib/services/classifier", () => ({
 
 import { db } from "@/db";
 import { classifyEmail } from "@/lib/services/classifier";
-import { classifyEmailsBatch, classifyUntaggedBacklog, findUntaggedEmails } from "./classify-batch";
+import {
+  classifyEmailsBatch,
+  classifyUntaggedBacklog,
+  findUntaggedEmails,
+  MAX_ATTEMPT_REASON_LENGTH,
+} from "./classify-batch";
 
 const dbMock = db as unknown as {
   select: ReturnType<typeof vi.fn>;
   insert: ReturnType<typeof vi.fn>;
+  update: ReturnType<typeof vi.fn>;
 };
 const classifyEmailMock = vi.mocked(classifyEmail);
 
@@ -70,6 +77,21 @@ function queueSelect(emailRows: unknown[], tagRows: unknown[]) {
     });
 }
 
+function setupUpdate() {
+  const where = vi.fn().mockResolvedValue(undefined);
+  const set = vi.fn().mockReturnValue({ where });
+  dbMock.update.mockReturnValue({ set });
+  return { set, where };
+}
+
+function attempt(outcome: string, reason: unknown = expect.anything()) {
+  return expect.objectContaining({
+    classificationAttemptedAt: expect.any(Date),
+    classificationOutcome: outcome,
+    classificationReason: reason,
+  });
+}
+
 function setupInsert() {
   const onConflictDoNothing = vi.fn().mockResolvedValue(undefined);
   const values = vi.fn().mockReturnValue({ onConflictDoNothing });
@@ -84,6 +106,8 @@ describe("classifyEmailsBatch", () => {
     process.env.OPENAI_API_KEY = "test-key";
     dbMock.select.mockReset();
     dbMock.insert.mockReset();
+    dbMock.update.mockReset();
+    setupUpdate();
     classifyEmailMock.mockReset();
   });
 
@@ -110,6 +134,9 @@ describe("classifyEmailsBatch", () => {
     expect(dbMock.select).not.toHaveBeenCalled();
     expect(classifyEmailMock).not.toHaveBeenCalled();
     expect(warnSpy).toHaveBeenCalled();
+    expect(dbMock.update.mock.results[0].value.set).toHaveBeenCalledWith(
+      attempt("skipped", "OPENAI_API_KEY not set")
+    );
   });
 
   it("persists a tag when classification confidence meets threshold", async () => {
@@ -136,6 +163,9 @@ describe("classifyEmailsBatch", () => {
         confidence: 0.9,
       })
     );
+    expect(dbMock.update.mock.results[0].value.set).toHaveBeenCalledWith(
+      attempt("tagged", "archivable via rule (0.90): noreply")
+    );
   });
 
   it("persists below-threshold results without counting them as classified", async () => {
@@ -155,6 +185,7 @@ describe("classifyEmailsBatch", () => {
     expect(values).toHaveBeenCalledWith(
       expect.objectContaining({ emailId: "email-1", tagId: "tag-archivable", confidence: 0.5 })
     );
+    expect(dbMock.update.mock.results[0].value.set).toHaveBeenCalledWith(attempt("no_match"));
   });
 
   it("does not persist when tag is null", async () => {
@@ -165,13 +196,16 @@ describe("classifyEmailsBatch", () => {
       tag: null,
       confidence: 0,
       source: "llm",
-      reason: "failed",
+      reason: "Classification failed: OpenAI API error: 401",
     });
 
     const result = await classifyEmailsBatch("user-1", ["email-1"]);
 
     expect(result).toEqual({ classified: 0, failed: 1, total: 1 });
     expect(values).not.toHaveBeenCalled();
+    expect(dbMock.update.mock.results[0].value.set).toHaveBeenCalledWith(
+      attempt("error", "Classification failed: OpenAI API error: 401")
+    );
   });
 
   it("does not persist when classified tag is not in the tags table", async () => {
@@ -189,6 +223,76 @@ describe("classifyEmailsBatch", () => {
 
     expect(result).toEqual({ classified: 0, failed: 1, total: 1 });
     expect(values).not.toHaveBeenCalled();
+    expect(dbMock.update.mock.results[0].value.set).toHaveBeenCalledWith(
+      attempt("error", "Unknown tag: archivable")
+    );
+  });
+
+  it("records an error when storing the tag violates the email foreign key", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    queueSelect([mockEmail()], [mockTag("archivable")]);
+    const fkError = 'insert or update on table "email_tags" violates foreign key constraint "email_tags_email_id_emails_id_fk"';
+    dbMock.insert.mockReturnValue({
+      values: () => ({
+        onConflictDoNothing: () =>
+          Promise.reject(
+            new DrizzleQueryError("insert into email_tags", ["email-1", "quoted email text"], new Error(fkError))
+          ),
+      }),
+    });
+    classifyEmailMock.mockResolvedValueOnce({ tag: "archivable", confidence: 0.9, source: "llm", reason: "ok" });
+
+    const result = await classifyEmailsBatch("user-1", ["email-1"]);
+
+    expect(result).toEqual({ classified: 0, failed: 1, total: 1 });
+    expect(dbMock.update.mock.results[0].value.set).toHaveBeenCalledWith(attempt("error", fkError));
+  });
+
+  it("never records the SQL or params of a query error without a cause", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    queueSelect([mockEmail()], [mockTag("archivable")]);
+    classifyEmailMock.mockRejectedValueOnce(new DrizzleQueryError("select 1", ["quoted email text"]));
+
+    await classifyEmailsBatch("user-1", ["email-1"]);
+
+    expect(dbMock.update.mock.results[0].value.set).toHaveBeenCalledWith(attempt("error", "Database query failed"));
+  });
+
+  it("records an error for every email when loading them fails, then rethrows", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    dbMock.select.mockReturnValueOnce({
+      from: () => ({ where: () => Promise.reject(new Error("connection terminated")) }),
+    });
+
+    await expect(classifyEmailsBatch("user-1", ["email-1", "email-2"])).rejects.toThrow("connection terminated");
+    expect(dbMock.update.mock.results[0].value.set).toHaveBeenCalledWith(attempt("error", "connection terminated"));
+  });
+
+  it("truncates long reasons", async () => {
+    queueSelect([mockEmail()], [mockTag("archivable")]);
+    setupInsert();
+    classifyEmailMock.mockResolvedValueOnce({ tag: null, confidence: 0, source: "llm", reason: "x".repeat(2000) });
+
+    await classifyEmailsBatch("user-1", ["email-1"]);
+
+    expect(dbMock.update.mock.results[0].value.set).toHaveBeenCalledWith(
+      attempt("error", "x".repeat(MAX_ATTEMPT_REASON_LENGTH))
+    );
+  });
+
+  it("keeps going when recording the attempt fails", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    queueSelect([mockEmail()], [mockTag("archivable")]);
+    setupInsert();
+    dbMock.update.mockReturnValue({
+      set: () => ({ where: () => Promise.reject(new Error("column does not exist")) }),
+    });
+    classifyEmailMock.mockResolvedValueOnce({ tag: "archivable", confidence: 0.9, source: "llm", reason: "ok" });
+
+    const result = await classifyEmailsBatch("user-1", ["email-1"]);
+
+    expect(result).toEqual({ classified: 1, failed: 0, total: 1 });
+    expect(errSpy).toHaveBeenCalled();
   });
 
   it("continues processing when a single email's classification throws", async () => {
@@ -216,6 +320,9 @@ describe("classifyEmailsBatch", () => {
       expect.objectContaining({ emailId: "email-2" })
     );
     expect(errSpy).toHaveBeenCalled();
+    const sets = dbMock.update.mock.results.flatMap((r) => r.value.set.mock.calls.map((c: unknown[]) => c[0]));
+    expect(sets).toContainEqual(attempt("error", "boom"));
+    expect(sets).toContainEqual(attempt("tagged"));
   });
 
   it("returns zero when DB lookup yields no rows for the given IDs", async () => {
@@ -237,6 +344,8 @@ describe("classifyUntaggedBacklog", () => {
     process.env.OPENAI_API_KEY = "test-key";
     dbMock.select.mockReset();
     dbMock.insert.mockReset();
+    dbMock.update.mockReset();
+    setupUpdate();
     classifyEmailMock.mockReset();
   });
 

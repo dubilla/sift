@@ -133,6 +133,14 @@ export const GET = withAuth(
           ...todoistRows.map((row) => task("todoist", row, row.todoistTaskId, row.todoistTaskUrl)),
           ...crewRows.map((row) => task("crew", row, row.crewTaskId, row.crewTaskUrl)),
         ],
+        classificationAttempt: {
+          attemptedAt: email.classificationAttemptedAt?.toISOString() ?? null,
+          outcome: email.classificationOutcome,
+          reason:
+            content || email.classificationOutcome === "error" || email.classificationOutcome === "skipped"
+              ? email.classificationReason
+              : null,
+        },
       };
 
       return NextResponse.json(detail);

@@ -11,6 +11,7 @@ import {
   jsonb,
   index,
 } from "drizzle-orm/pg-core";
+import type { ClassificationOutcome } from "../lib/services/classifier-types";
 
 // NextAuth tables
 export const users = pgTable("users", {
@@ -148,6 +149,10 @@ export const emails = pgTable(
     listId: text("list_id"), // List-Id header for mailing list detection
     isNoreply: boolean("is_noreply").default(false), // Sender is noreply/donotreply
     recipientCount: integer("recipient_count").default(1), // Number of recipients
+    // Latest classification attempt; null attemptedAt means never attempted
+    classificationAttemptedAt: timestamp("classification_attempted_at"),
+    classificationOutcome: text("classification_outcome").$type<ClassificationOutcome>(),
+    classificationReason: text("classification_reason"),
   },
   (table) => ({
     // Composite index for review classifications query

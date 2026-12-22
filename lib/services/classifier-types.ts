@@ -25,6 +25,15 @@ export interface EmailForClassification {
   recipientCount: number;
 }
 
+/**
+ * Result of the latest classification attempt for an email.
+ * tagged: a visible (at/above threshold) tag was stored.
+ * no_match: only a hidden low-confidence guess was stored.
+ * skipped: classification didn't run (e.g. no API key configured).
+ * error: the classifier or the tag write failed; nothing was stored.
+ */
+export type ClassificationOutcome = "tagged" | "no_match" | "skipped" | "error";
+
 export const VALID_TAGS: SmartTag[] = [
   "archivable",
   "quick_action",

@@ -17,6 +17,9 @@ export function formatHealthTable(report: HealthReport, now = new Date()): strin
     ["Emails ingested", String(report.emails.ingested)],
     ["  tagged", String(report.emails.tagged)],
     ["  untagged", String(report.emails.untagged)],
+    ["Classification attempted", String(report.classification.attempted)],
+    ["  never attempted", String(report.classification.never_attempted)],
+    ["  errored", String(report.classification.errored)],
     ["Classification corrections", String(report.classification_corrections)],
     ["Asana tasks created", String(report.integration_tasks.asana)],
     ["Todoist tasks created", String(report.integration_tasks.todoist)],
@@ -25,6 +28,14 @@ export function formatHealthTable(report: HealthReport, now = new Date()): strin
 
   const width = Math.max(...rows.map(([label]) => label.length));
   const lines = rows.map(([label, value]) => `${label.padEnd(width)}  ${value}`);
+
+  if (report.classification.top_errors.length > 0) {
+    lines.push(
+      "",
+      "Top classification errors:",
+      ...report.classification.top_errors.map((e) => `  ${String(e.count).padStart(4)}  ${e.message}`)
+    );
+  }
 
   if (report.warnings.length > 0) {
     lines.push("", "Warnings:", ...report.warnings.map((w) => `  ! ${w}`));
@@ -91,6 +102,13 @@ export function formatEmailDetail(detail: EmailDetail): string {
       const confidence = t.confidence === null ? "" : ` ${t.confidence.toFixed(2)}`;
       return `${t.name} [${t.source}${confidence}] ${t.classifiedAt}`;
     })
+  );
+  const attempt = detail.classificationAttempt;
+  section(
+    "Last classification attempt",
+    attempt.attemptedAt
+      ? [`${attempt.attemptedAt} ${attempt.outcome ?? "unknown"}${attempt.reason ? `: ${attempt.reason}` : ""}`]
+      : ["never attempted"]
   );
   section(
     "Corrections",
