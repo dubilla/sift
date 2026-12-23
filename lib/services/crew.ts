@@ -1,3 +1,5 @@
+import { PROVIDER_TIMEOUT_MS, ProviderUnauthorizedError } from "./provider-error";
+
 export interface CrewTask {
   id: string;
   url: string;
@@ -25,6 +27,7 @@ export async function createTask(
 
   const response = await fetch(`${trimmedBase}/api/v1/tasks`, {
     method: "POST",
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${apiToken}`,
       "Content-Type": "application/json",
@@ -40,7 +43,10 @@ export async function createTask(
   if (!response.ok) {
     const error = await response.text();
     console.error(`Crew API error (${response.status}):`, error);
-    throw new Error(`Crew API error: ${response.status}`);
+    const message = `Crew API error: ${response.status}`;
+    throw response.status === 401
+      ? new ProviderUnauthorizedError(message)
+      : new Error(message);
   }
 
   const data = (await response.json()) as { task: CrewApiTask };

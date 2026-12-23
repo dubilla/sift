@@ -1,176 +1,148 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+// @vitest-environment node
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/db", async () => {
+  const { createPgliteDb } = await import("@/lib/test-utils/pglite-db");
+  return { db: await createPgliteDb() };
+});
+vi.mock("@/lib/mobile-auth", () => ({ getCurrentSession: vi.fn() }));
+vi.mock("@/auth", () => ({ auth: vi.fn() }));
+
+import { db } from "@/db";
+import { activityLog, crewTasks } from "@/db/schema";
+import { getCurrentSession } from "@/lib/mobile-auth";
+import {
+  connect,
+  createEmail,
+  createUser,
+  CREW_URL,
+  stubProviders,
+} from "@/lib/test-utils/task-managers";
 import { POST } from "./route";
 
-vi.mock("@/auth", () => ({
-  auth: vi.fn(),
-}));
+const TASK = { title: "Test Task" };
 
-vi.mock("@/db", () => ({
-  db: {
-    select: vi.fn(),
-    insert: vi.fn(),
-    update: vi.fn(),
-  },
-}));
+let userId: string;
 
-vi.mock("@/db/schema", () => ({
-  crewSettings: {
-    userId: "userId",
-    baseUrl: "baseUrl",
-    apiToken: "apiToken",
-  },
-  crewTasks: {
-    id: "id",
-    userId: "userId",
-    emailId: "emailId",
-  },
-  activityLog: {
-    id: "id",
-    userId: "userId",
-    action: "action",
-  },
-}));
-
-vi.mock("drizzle-orm", () => ({
-  eq: vi.fn((col, val) => ({ type: "eq", col, val })),
-}));
-
-vi.mock("@/lib/services/crew", () => ({
-  createTask: vi.fn(),
-}));
-
-import { auth } from "@/auth";
-import { db } from "@/db";
-import { createTask } from "@/lib/services/crew";
-
-function mockSettingsFound(settings: { baseUrl: string; apiToken: string }) {
-  const limit = vi.fn().mockResolvedValue([settings]);
-  const where = vi.fn().mockReturnValue({ limit });
-  const from = vi.fn().mockReturnValue({ where });
-  vi.mocked(db.select).mockReturnValue({ from } as any);
+function post(body: unknown) {
+  return POST(
+    new Request("http://localhost/api/crew/tasks", {
+      method: "POST",
+      body: JSON.stringify(body),
+    })
+  );
 }
 
-function mockSettingsMissing() {
-  const limit = vi.fn().mockResolvedValue([]);
-  const where = vi.fn().mockReturnValue({ limit });
-  const from = vi.fn().mockReturnValue({ where });
-  vi.mocked(db.select).mockReturnValue({ from } as any);
+function savedTasks() {
+  return db.select().from(crewTasks).where(eq(crewTasks.userId, userId));
 }
+
+beforeEach(async () => {
+  userId = (await createUser()).id;
+  vi.mocked(getCurrentSession).mockResolvedValue({ user: { id: userId } });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("POST /api/crew/tasks", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it("returns 401 when user is not authenticated", async () => {
-    vi.mocked(auth).mockResolvedValue(null as any);
-
-    const request = new Request("http://localhost/api/crew/tasks", {
-      method: "POST",
-      body: JSON.stringify({ title: "Test" }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
+    vi.mocked(getCurrentSession).mockResolvedValue(null);
+    const response = await post(TASK);
     expect(response.status).toBe(401);
-    expect(data.error).toBe("Unauthorized");
+    expect(await response.json()).toEqual({ error: "Unauthorized" });
   });
 
-  it("returns 400 when title is missing", async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as any);
+  it.each([{}, { title: "  " }, { title: 5 }])("returns 400 for %j", async (body) => {
+    const response = await post(body);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Task title is required" });
+  });
 
-    const request = new Request("http://localhost/api/crew/tasks", {
-      method: "POST",
-      body: JSON.stringify({}),
+  it("creates the task and links it to the email", async () => {
+    await connect(userId, "crew");
+    const { created } = stubProviders();
+    const email = await createEmail(userId);
+
+    const response = await post({
+      title: " Test Task ",
+      description: "Notes",
+      dueDate: "2027-01-08",
+      assignee: "agent",
+      emailId: email.id,
     });
 
-    const response = await POST(request);
-    const data = await response.json();
+    const url = `${CREW_URL}/tasks/task-1`;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      success: true,
+      task: { id: "task-1", title: "Test Task", url },
+    });
+    expect(created).toEqual([
+      {
+        url: `${CREW_URL}/api/v1/tasks`,
+        authorization: "Bearer crew-token",
+        body: {
+          title: "Test Task",
+          description: "Notes",
+          dueDate: "2027-01-08",
+          assignee: "agent",
+        },
+      },
+    ]);
+    expect(await savedTasks()).toEqual([
+      expect.objectContaining({
+        emailId: email.id,
+        crewTaskId: "task-1",
+        crewTaskUrl: url,
+        taskName: "Test Task",
+      }),
+    ]);
+    const log = await db.select().from(activityLog).where(eq(activityLog.userId, userId));
+    expect(log).toEqual([
+      expect.objectContaining({ action: "create_crew_task", emailId: email.id }),
+    ]);
+  });
 
-    expect(response.status).toBe(400);
-    expect(data.error).toBe("Task title is required");
+  it("creates a task without an email or optional fields", async () => {
+    await connect(userId, "crew");
+    const { created } = stubProviders();
+    expect((await post(TASK)).status).toBe(200);
+    expect(created[0].body).toEqual({ title: "Test Task", assignee: "user" });
+    expect(await savedTasks()).toEqual([expect.objectContaining({ emailId: null })]);
+  });
+
+  it("returns 404 and creates nothing for another user's email", async () => {
+    await connect(userId, "crew");
+    const { fetchMock } = stubProviders();
+    const email = await createEmail((await createUser()).id);
+    const response = await post({ ...TASK, emailId: email.id });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Email not found" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await savedTasks()).toEqual([]);
   });
 
   it("returns 403 when Crew is not connected", async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as any);
-    mockSettingsMissing();
-
-    const request = new Request("http://localhost/api/crew/tasks", {
-      method: "POST",
-      body: JSON.stringify({ title: "Test" }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
+    const { fetchMock } = stubProviders();
+    const response = await post(TASK);
     expect(response.status).toBe(403);
-    expect(data.error).toBe("Crew not connected");
+    expect(await response.json()).toEqual({ error: "Crew not connected" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("creates task successfully", async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as any);
-    mockSettingsFound({
-      baseUrl: "https://crew.example.com",
-      apiToken: "token-abc",
-    });
-
-    vi.mocked(createTask).mockResolvedValue({
-      id: "task-123",
-      title: "Test",
-      url: "https://crew.example.com/tasks/task-123",
-    });
-
-    const mockValues = vi.fn().mockResolvedValue({});
-    vi.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
-
-    const request = new Request("http://localhost/api/crew/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        title: "Test",
-        description: "desc",
-        assignee: "agent",
-        emailId: "email-1",
-      }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(data.success).toBe(true);
-    expect(data.task.id).toBe("task-123");
-    expect(data.task.url).toBe("https://crew.example.com/tasks/task-123");
-    expect(createTask).toHaveBeenCalledWith(
-      "https://crew.example.com",
-      "token-abc",
-      {
-        title: "Test",
-        description: "desc",
-        dueDate: undefined,
-        assignee: "agent",
-      }
-    );
-  });
-
-  it("returns 500 when Crew API fails", async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as any);
-    mockSettingsFound({
-      baseUrl: "https://crew.example.com",
-      apiToken: "token-abc",
-    });
-
-    vi.mocked(createTask).mockRejectedValue(new Error("Crew API error: 500"));
-
-    const request = new Request("http://localhost/api/crew/tasks", {
-      method: "POST",
-      body: JSON.stringify({ title: "Test" }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
-    expect(response.status).toBe(500);
-    expect(data.error).toBe("Failed to create task");
+  it.each([
+    [401, "Crew rejects the saved API key", 401],
+    [500, "task creation fails", 503],
+  ])("returns %i when %s", async (expected, _label, status) => {
+    await connect(userId, "crew");
+    stubProviders({ status });
+    expect((await post(TASK)).status).toBe(expected);
+    expect(await savedTasks()).toEqual([]);
   });
 });
