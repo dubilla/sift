@@ -18,7 +18,7 @@ import { formatClassifyDryRun, formatEmailDetail, formatEmailsTable, formatHealt
 
 // The production deployment. Override with SIFT_API_URL (e.g. http://localhost:3003
 // for local dev, or a preview deployment URL).
-export const DEFAULT_API_URL = "https://sift-cherryroad.vercel.app";
+export const DEFAULT_API_URL = "https://siftapp.vercel.app";
 
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 

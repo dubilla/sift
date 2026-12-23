@@ -97,13 +97,13 @@ Log in first with `npm run sift -- login`, then run one of these from this repo.
 Claude Code (saves the token in your own `~/.claude.json`, for every project):
 
 ```bash
-claude mcp add --transport http --scope user sift https://sift-cherryroad.vercel.app/api/mcp --header "Authorization: Bearer $(npm run -s sift -- token)"
+claude mcp add --transport http --scope user sift https://siftapp.vercel.app/api/mcp --header "Authorization: Bearer $(npm run -s sift -- token)"
 ```
 
 Codex (saves only the variable's name in `~/.codex/config.toml`, so `SIFT_MCP_TOKEN` has to be set wherever you start Codex):
 
 ```bash
-codex mcp add sift --url https://sift-cherryroad.vercel.app/api/mcp --bearer-token-env-var SIFT_MCP_TOKEN
+codex mcp add sift --url https://siftapp.vercel.app/api/mcp --bearer-token-env-var SIFT_MCP_TOKEN
 SIFT_MCP_TOKEN="$(npm run -s sift -- token)" codex
 ```
 
