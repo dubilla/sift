@@ -2,7 +2,7 @@ import {
   createMobileAuthCode,
   getCurrentSession,
   isAllowedMobileRedirectUri,
-  mobileRedirectUri,
+  requestedMobileRedirectUri,
 } from "@/lib/mobile-auth";
 import { NextResponse } from "next/server";
 
@@ -53,8 +53,7 @@ function mobileCallbackResponse(redirectUri: string, params: Record<string, stri
 }
 
 export async function GET(request: Request) {
-  const url = new URL(request.url);
-  const redirectUri = url.searchParams.get("redirect_uri") || mobileRedirectUri();
+  const redirectUri = requestedMobileRedirectUri(request);
 
   if (!isAllowedMobileRedirectUri(redirectUri)) {
     return NextResponse.json({ error: "Invalid redirect URI" }, { status: 400 });
