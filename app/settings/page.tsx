@@ -6,6 +6,10 @@ import AsanaSettings from "@/components/AsanaSettings";
 import TodoistSettings from "@/components/TodoistSettings";
 import CrewSettings from "@/components/CrewSettings";
 import ReaderSettings from "@/components/ReaderSettings";
+import ConnectedApps from "@/components/ConnectedApps";
+import { mcpResourceUrl } from "@/lib/oauth/protocol";
+import { requestOrigin } from "@/lib/mobile-auth";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { SignOutButton } from "@/components/SignOutButton";
 import { ReconnectGoogleButton } from "@/components/ReconnectGoogleButton";
@@ -16,6 +20,8 @@ export default async function SettingsPage() {
   if (!session) {
     redirect("/");
   }
+
+  const origin = requestOrigin({ headers: headers(), url: "http://localhost:3003" });
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -53,6 +59,7 @@ export default async function SettingsPage() {
           <TodoistSettings />
           <CrewSettings />
           <ReaderSettings />
+          <ConnectedApps mcpUrl={mcpResourceUrl(origin)} />
 
           <div className="bg-white shadow rounded-lg p-6">
             <h2 className="text-lg font-semibold text-gray-900 mb-4">
