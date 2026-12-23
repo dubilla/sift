@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { PassThrough } from "stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./credentials", () => ({
@@ -8,7 +9,7 @@ vi.mock("./credentials", () => ({
 }));
 
 import { DEFAULT_API_URL, main } from "./commands";
-import { deleteCredential, loadCredential } from "./credentials";
+import { deleteCredential, loadCredential, saveCredential } from "./credentials";
 import type { ClassifyDryRun, EmailDetail, EmailsReport, HealthReport } from "../lib/diagnostics";
 
 const report: HealthReport = {
@@ -38,6 +39,7 @@ const fetchMock = vi.fn<typeof fetch>();
 describe("sift CLI", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    fetchMock.mockReset();
     vi.stubGlobal("fetch", fetchMock);
     vi.stubEnv("SIFT_API_URL", "");
     vi.mocked(loadCredential).mockResolvedValue({
@@ -50,6 +52,83 @@ describe("sift CLI", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  describe("login from a browser on another machine", () => {
+    // Starts a login and resolves once the CLI is waiting, with its callback address.
+    async function startLogin({ interactive = true } = {}) {
+      vi.stubEnv("SSH_CONNECTION", "10.0.0.2 50000 10.0.0.1 22");
+      fetchMock.mockImplementation(async (url) =>
+        String(url).endsWith("/api/mobile/auth/exchange")
+          ? Response.json({
+              token: "sift_mobile_new",
+              expiresAt: "2099-01-01T00:00:00.000Z",
+              user: { email: "me@example.com" },
+            })
+          : new Response(null, { status: 307, headers: { location: "https://sift.example.com" } })
+      );
+      const input = new PassThrough();
+      const out: string[] = [];
+      const err: string[] = [];
+      const exitCode = main(["login"], { out: (l) => out.push(l), err: (l) => err.push(l), input: interactive ? input : undefined });
+      await vi.waitFor(() => expect(err.join("\n")).toContain(interactive ? "paste it here" : "ssh -t"));
+      const startUrl = new URL(/https:\S+auth\/start\S+/.exec(err.join("\n"))![0]);
+      return { input, out, err, exitCode, redirectUri: startUrl.searchParams.get("redirect_uri")! };
+    }
+
+    it("signs in with the pasted callback address", async () => {
+      const { input, out, err, exitCode, redirectUri } = await startLogin();
+      expect(err.join("\n")).not.toContain("Opening your browser");
+
+      input.write(`  ${redirectUri}?code=pasted-code\n`);
+
+      expect(await exitCode).toBe(0);
+      const exchange = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/exchange"))!;
+      expect(JSON.parse(exchange[1]!.body as string)).toMatchObject({ code: "pasted-code", redirectUri });
+      expect(saveCredential).toHaveBeenCalledWith(
+        DEFAULT_API_URL,
+        expect.objectContaining({ token: "sift_mobile_new" })
+      );
+      expect(out.join("\n")).toContain("Logged in");
+    });
+
+    it("keeps waiting after an address from another sign-in, and still accepts the redirect", async () => {
+      const { input, err, exitCode, redirectUri } = await startLogin();
+
+      input.write("not a url\nhttp://127.0.0.1:1/callback?code=stale\n");
+      await vi.waitFor(() =>
+        expect(err.filter((line) => line.includes("isn't this sign-in's address"))).toHaveLength(2)
+      );
+      expect(saveCredential).not.toHaveBeenCalled();
+
+      vi.unstubAllGlobals();
+      const realFetch = fetch;
+      vi.stubGlobal("fetch", fetchMock);
+      await realFetch(`${redirectUri}?code=redirected`);
+
+      expect(await exitCode).toBe(0);
+    });
+
+    it("asks for an interactive terminal when there is nowhere to paste", async () => {
+      const { err, exitCode, redirectUri } = await startLogin({ interactive: false });
+      expect(err.join("\n")).not.toContain("paste it here");
+
+      vi.unstubAllGlobals();
+      const realFetch = fetch;
+      vi.stubGlobal("fetch", fetchMock);
+      await realFetch(`${redirectUri}?code=forwarded`);
+
+      expect(await exitCode).toBe(0);
+    });
+
+    it("reports a pasted sign-in error", async () => {
+      const { input, err, exitCode, redirectUri } = await startLogin();
+
+      input.write(`${redirectUri}?error=unauthorized\n`);
+
+      expect(await exitCode).toBe(1);
+      expect(err.join("\n")).toContain("Sign-in failed: unauthorized");
+    });
   });
 
   describe("token", () => {

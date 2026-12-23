@@ -2,6 +2,7 @@ import { spawn } from "child_process";
 import { createServer } from "http";
 import type { AddressInfo } from "net";
 import { hostname } from "os";
+import { createInterface } from "readline";
 import { parseArgs } from "util";
 import {
   DEFAULT_EMAIL_LIMIT,
@@ -25,7 +26,8 @@ const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 export const USAGE = `Usage: sift <command> [options]
 
 Commands:
-  login                 Sign in through the browser and store a token
+  login [--no-browser]  Sign in through the browser and store a token. Over SSH,
+                        paste the final 127.0.0.1 address back into the terminal
   logout                Revoke the stored token and delete it
   token                 Print the stored token, for connecting an MCP client
   health [--since 24h] [--json]
@@ -51,11 +53,14 @@ export class CliError extends Error {
 export interface Io {
   out: (line: string) => void;
   err: (line: string) => void;
+  // Pasted lines, when someone is at the terminal.
+  input?: NodeJS.ReadableStream;
 }
 
 const consoleIo: Io = {
   out: (line) => console.log(line),
   err: (line) => console.error(line),
+  input: process.stdin.isTTY ? process.stdin : undefined,
 };
 
 export function apiUrl(): string {
@@ -247,7 +252,9 @@ const CALLBACK_PAGE = (message: string) =>
 
 // Listen on an ephemeral 127.0.0.1 port (RFC 8252 loopback redirect) and resolve
 // with the auth code the server's mobile callback page redirects back to us.
-async function listenForCode(): Promise<{ redirectUri: string; code: Promise<string>; close: () => void }> {
+// When the browser is on another machine that redirect can't load, so the address it
+// failed on can be pasted into `io.input` instead.
+async function listenForCode(io: Io): Promise<{ redirectUri: string; code: Promise<string>; close: () => void }> {
   const server = createServer();
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -257,8 +264,10 @@ async function listenForCode(): Promise<{ redirectUri: string; code: Promise<str
   const redirectUri = `http://127.0.0.1:${port}/callback`;
 
   let timer: NodeJS.Timeout | undefined;
+  const lines = io.input && createInterface({ input: io.input, terminal: false });
   const close = () => {
     clearTimeout(timer);
+    lines?.close();
     server.close();
     server.closeAllConnections?.();
   };
@@ -285,6 +294,21 @@ async function listenForCode(): Promise<{ redirectUri: string; code: Promise<str
         reject(new CliError(`Sign-in failed: ${error ?? "no code returned"}`));
       }
     });
+    lines?.on("line", (line) => {
+      const pasted = line.trim();
+      if (!pasted) return;
+      const url = URL.canParse(pasted) ? new URL(pasted) : null;
+      if (!url || `${url.origin}${url.pathname}` !== redirectUri) {
+        io.err(`That isn't this sign-in's address. Paste the one that starts with ${redirectUri}`);
+        return;
+      }
+      const code = url.searchParams.get("code");
+      if (code) {
+        resolve(code);
+      } else {
+        reject(new CliError(`Sign-in failed: ${url.searchParams.get("error") ?? "no code returned"}`));
+      }
+    });
   });
 
   return { redirectUri, code, close };
@@ -296,7 +320,9 @@ export async function login(args: string[], io: Io = consoleIo): Promise<void> {
     options: { "no-browser": { type: "boolean", default: false } },
   });
   const base = apiUrl();
-  const listener = await listenForCode();
+  const listener = await listenForCode(io);
+  const overSsh = Boolean(process.env.SSH_CONNECTION || process.env.SSH_TTY);
+  const openHere = !values["no-browser"] && !overSsh;
 
   try {
     const startUrl = `${base}/api/mobile/auth/start?redirect_uri=${encodeURIComponent(listener.redirectUri)}`;
@@ -308,9 +334,23 @@ export async function login(args: string[], io: Io = consoleIo): Promise<void> {
       throw new CliError(`Sign-in could not start (${start.status}): ${body?.error ?? start.statusText}`);
     }
 
-    io.err(`Opening your browser to sign in to ${base}...`);
-    io.err(`If it doesn't open, visit:\n  ${startUrl}`);
-    if (!values["no-browser"]) openBrowser(startUrl);
+    if (openHere) {
+      io.err(`Opening your browser to sign in to ${base}...`);
+      io.err(`If it doesn't open, visit:\n  ${startUrl}`);
+    } else {
+      io.err(`To sign in to ${base}, open this in your browser:\n  ${startUrl}`);
+    }
+    if (io.input) {
+      io.err(
+        (overSsh
+          ? "After you sign in, your browser will end on a 127.0.0.1 page that can't load. "
+          : "Browser on another machine? It will end on a 127.0.0.1 page that can't load. ") +
+          "Copy that page's full address, paste it here and press Enter."
+      );
+    } else if (overSsh) {
+      io.err("If your browser is on another machine, run this in an interactive terminal (ssh -t) to finish signing in.");
+    }
+    if (openHere) openBrowser(startUrl);
 
     const code = await listener.code;
     const response = await apiFetch(base, "/api/mobile/auth/exchange", {
