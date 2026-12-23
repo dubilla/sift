@@ -1,6 +1,6 @@
 import {
   isAllowedMobileRedirectUri,
-  mobileRedirectUri,
+  requestedMobileRedirectUri,
   requestOrigin,
 } from "@/lib/mobile-auth";
 import { NextResponse } from "next/server";
@@ -8,8 +8,7 @@ import { NextResponse } from "next/server";
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
-  const url = new URL(request.url);
-  const redirectUri = url.searchParams.get("redirect_uri") || mobileRedirectUri();
+  const redirectUri = requestedMobileRedirectUri(request);
 
   if (!isAllowedMobileRedirectUri(redirectUri)) {
     return NextResponse.json({ error: "Invalid redirect URI" }, { status: 400 });

@@ -45,6 +45,15 @@ export function isAllowedMobileRedirectUri(redirectUri: string): boolean {
   return redirectUri === mobileRedirectUri() || isCliLoopbackRedirectUri(redirectUri);
 }
 
+// Next rewrites the first loopback address anywhere in `request.url`, query string
+// included, to `localhost`, so the CLI's 127.0.0.1 redirect arrives altered. Restore
+// the literal address so the allowlist and the final redirect never use `localhost`.
+export function requestedMobileRedirectUri(request: Request): string {
+  const redirectUri = new URL(request.url).searchParams.get("redirect_uri");
+  if (!redirectUri) return mobileRedirectUri();
+  return redirectUri.replace(/^http:\/\/localhost(?=:\d+\/callback$)/, "http://127.0.0.1");
+}
+
 export function requestOrigin(request: Request): string {
   const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
   const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();

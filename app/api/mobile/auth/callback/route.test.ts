@@ -1,3 +1,4 @@
+import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GET } from "./route";
 import {
@@ -5,13 +6,10 @@ import {
   getCurrentSession,
 } from "@/lib/mobile-auth";
 
-vi.mock("@/lib/mobile-auth", () => ({
+vi.mock("@/lib/mobile-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/mobile-auth")>()),
   createMobileAuthCode: vi.fn(),
   getCurrentSession: vi.fn(),
-  isAllowedMobileRedirectUri: vi.fn((redirectUri: string) => {
-    return redirectUri === "sift://auth/callback";
-  }),
-  mobileRedirectUri: vi.fn(() => "sift://auth/callback"),
 }));
 
 describe("GET /api/mobile/auth/callback", () => {
@@ -40,6 +38,24 @@ describe("GET /api/mobile/auth/callback", () => {
     expect(createMobileAuthCode).toHaveBeenCalledWith(
       "user-123",
       "sift://auth/callback"
+    );
+  });
+
+  it("hands the code back to the CLI on the literal loopback address", async () => {
+    vi.mocked(getCurrentSession).mockResolvedValue({ user: { id: "user-123" } });
+    vi.mocked(createMobileAuthCode).mockResolvedValue("cli-code");
+
+    const response = await GET(
+      new NextRequest(
+        "https://sift.example.com/api/mobile/auth/callback?redirect_uri=http://127.0.0.1:53682/callback"
+      )
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("http://127.0.0.1:53682/callback?code=cli-code");
+    expect(createMobileAuthCode).toHaveBeenCalledWith(
+      "user-123",
+      "http://127.0.0.1:53682/callback"
     );
   });
 

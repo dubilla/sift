@@ -1,3 +1,4 @@
+import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
 import { GET } from "./route";
 
@@ -23,7 +24,7 @@ describe("GET /api/mobile/auth/start", () => {
   });
 
   it("accepts the CLI loopback redirect", async () => {
-    const request = new Request(
+    const request = new NextRequest(
       "https://sift.example.com/api/mobile/auth/start?redirect_uri=http://127.0.0.1:53682/callback"
     );
 
@@ -38,9 +39,28 @@ describe("GET /api/mobile/auth/start", () => {
     );
   });
 
+  it("maps a localhost CLI redirect to the literal loopback address", async () => {
+    const response = await GET(
+      new Request(
+        "https://sift.example.com/api/mobile/auth/start?redirect_uri=http://localhost:53682/callback"
+      )
+    );
+
+    expect(response.status).toBe(307);
+    const callbackUrl = new URL(
+      new URL(response.headers.get("location")!).searchParams.get("callbackUrl")!
+    );
+    expect(callbackUrl.searchParams.get("redirect_uri")).toBe(
+      "http://127.0.0.1:53682/callback"
+    );
+  });
+
   it.each([
     "http://evil.com:53682/callback",
-    "http://localhost:53682/callback",
+    "http://localhost:53682/other",
+    "http://localhost:80/callback",
+    "http://localhost.evil.com:53682/callback",
+    "http://localhost@evil.com:53682/callback",
     "http://127.0.0.1@evil.com:53682/callback",
   ])("rejects non-loopback redirect %s", async (redirectUri) => {
     const request = new Request(
