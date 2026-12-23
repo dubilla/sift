@@ -15,7 +15,9 @@ const INSTRUCTIONS =
   "sift_list_tags to see the tags and their sizes. When summarizing, number the threads so the user " +
   "can refer to them. When the user picks threads to archive, use sift_archive_threads; it changes " +
   "their live Sift and Gmail inboxes. When the user asks for a task from an email, use " +
-  `sift_create_task; it adds the task to their task manager. ${UNTRUSTED_CONTENT_WARNING}`;
+  "sift_create_task; it adds the task to their task manager. When the user wants emails saved to " +
+  "Readwise Reader, use sift_save_to_reader; it sends their full content to Readwise. " +
+  UNTRUSTED_CONTENT_WARNING;
 
 function negotiateProtocolVersion(params: unknown): string {
   const requested = isRecord(params) ? params.protocolVersion : undefined;

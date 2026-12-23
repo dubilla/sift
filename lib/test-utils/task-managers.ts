@@ -47,7 +47,7 @@ export async function chooseTaskManager(userId: string, taskManager: TaskManager
 
 export async function connectOAuth(
   userId: string,
-  provider: "asana" | "todoist",
+  provider: "asana" | "todoist" | "google",
   values: Partial<typeof accounts.$inferInsert> = {}
 ) {
   await db.insert(accounts).values({

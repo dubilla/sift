@@ -66,6 +66,7 @@ export default async function NewAuthorizationPage({
           <li>Read your tags, and the sender, subject and preview of your emails</li>
           <li>Archive threads in Sift and Gmail</li>
           <li>Create tasks from your emails in Asana, Todoist or Crew</li>
+          <li>Save the full content of your emails to Readwise Reader</li>
         </ul>
       </div>
       <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900 break-words">

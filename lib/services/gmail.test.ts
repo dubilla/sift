@@ -1,5 +1,44 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { batchArchiveEmails } from "./gmail";
+import { batchArchiveEmails, getFullEmail } from "./gmail";
+
+describe("getFullEmail", () => {
+  // The Google client can hold on to the first fetch it sees, so the tests share one.
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("doesn't start the timeout over when the Google client retries", async () => {
+    let timeouts = 0;
+    fetchMock.mockImplementation(async (_url: unknown, { signal }: RequestInit) => {
+      if (!signal!.aborted) {
+        await new Promise((resolve) => signal!.addEventListener("abort", resolve));
+        timeouts++;
+      }
+      throw signal!.reason;
+    });
+
+    await expect(getFullEmail("token", "m1", { timeout: 20 })).rejects.toThrow();
+    expect(timeouts).toBe(1);
+  });
+
+  it("still retries a Gmail server error within the timeout", async () => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ id: "m1", payload: {} }));
+
+    await expect(getFullEmail("token", "m1", { timeout: 5_000 })).resolves.toBeDefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("batchArchiveEmails", () => {
   beforeEach(() => {
