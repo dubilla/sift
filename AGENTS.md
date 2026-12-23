@@ -93,25 +93,31 @@ vercel logs <deployment-url> --json   # structured, for grepping
 
 `POST /api/mcp` is an MCP server (stateless streamable HTTP, code in `lib/mcp/`). Once connected, ask "Look at my Archivable emails and give me a summary. Which ones can we archive in bulk?", then "Archive the first three of those." `sift_list_tags` and `sift_list_threads` only read, and return the stored snippet, never the full body. `sift_archive_threads` archives in Sift and Gmail. There is no undo tool, but archived mail stays in Gmail's All Mail.
 
-Log in first with `npm run sift -- login`, then run one of these from this repo.
+Add `https://siftapp.vercel.app/api/mcp` to any client that supports MCP sign-in (OAuth), such as a claude.ai or ChatGPT connector. It opens Sift, where you sign in with Google and approve the app. Settings > Connected apps lists what's connected and disconnects it.
 
-Claude Code (saves the token in your own `~/.claude.json`, for every project):
+```bash
+claude mcp add --transport http --scope user sift https://siftapp.vercel.app/api/mcp   # then /mcp in Claude Code to sign in
+codex mcp add sift --url https://siftapp.vercel.app/api/mcp                            # then: codex mcp login sift
+```
+
+How sign-in works (`lib/oauth/`, `app/api/oauth/`, `app/oauth/`, `app/.well-known/`):
+
+- Clients find the endpoints from the 401's `WWW-Authenticate` header and the `/.well-known` metadata, then register themselves (`POST /api/oauth/clients`). Registration is open to anyone and grants nothing. Names are self-chosen, so the approval page shows where access is sent.
+- Clients are public: no client secret, and PKCE (S256) is required. Redirects must be HTTPS or loopback HTTP; the port is ignored for loopback.
+- Codes last 5 minutes and work once. Access tokens (`sift_mcp_`) last an hour and work only on `/api/mcp`; never accept them in `withAuth`. Refresh tokens rotate and last 90 days. Reusing a code, or a refresh token more than a minute after it was used, revokes the connection.
+- Problems with a sign-in request show on Sift's page. Don't redirect them to the client: that would make Sift an open redirector.
+- `app/api/oauth/oauth.test.ts` runs the real queries and migrations on PGlite, an in-process Postgres.
+
+For a client without OAuth, paste a token from `npm run sift -- login` instead. It works on the whole API, not just MCP:
 
 ```bash
 claude mcp add --transport http --scope user sift https://siftapp.vercel.app/api/mcp --header "Authorization: Bearer $(npm run -s sift -- token)"
 ```
 
-Codex (saves only the variable's name in `~/.codex/config.toml`, so `SIFT_MCP_TOKEN` has to be set wherever you start Codex):
-
-```bash
-codex mcp add sift --url https://siftapp.vercel.app/api/mcp --bearer-token-env-var SIFT_MCP_TOKEN
-SIFT_MCP_TOKEN="$(npm run -s sift -- token)" codex
-```
-
 - For a local server, use `http://localhost:3003/api/mcp` and run `token` with `SIFT_API_URL=http://localhost:3003`.
 - `-s` keeps npm's banner out of the token.
 - Never use `--scope project`: it writes the token to `.mcp.json` in the repo.
-- A 401 means the token expired (90 days) or was revoked. `sift login` gets a new one. For Claude Code, run `claude mcp remove --scope user sift` and add it again.
+- With a pasted token, a 401 means it expired (90 days) or was revoked. `sift login` gets a new one. For Claude Code, run `claude mcp remove --scope user sift` and add it again.
 - The server shares its thread query with the inbox (`lib/services/thread-list.ts`), so totals match the inbox for the same tag and search. A thread matches a tag when any of its messages has it, but archiving takes the whole thread: compare `messagesWithRequestedTag` with `unarchivedMessageCount`.
 - `sift_archive_threads` takes 1 to 100 explicit `{ threadId, latestEmailId }` items from `sift_list_threads`, never a tag or search. A thread whose latest unarchived email is no longer `latestEmailId` is skipped as `changed`. `listThreads` and `archiveListedThreads` (`lib/services/archive.ts`) must pick the latest email in the same order (`date DESC, id DESC`), or unchanged threads get skipped.
 - Every tool sets its own `annotations`. A tool that changes anything sets `readOnlyHint: false`, and `destructiveHint: true` if it can't be undone here, so clients can ask for approval.

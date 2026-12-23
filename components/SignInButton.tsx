@@ -2,11 +2,11 @@
 
 import { signIn } from "next-auth/react";
 
-export default function SignInButton() {
+export default function SignInButton({ callbackUrl = "/dashboard" }: { callbackUrl?: string }) {
   return (
     <button
-      onClick={() => signIn("google", { callbackUrl: "/dashboard" })}
-      className="w-full bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 text-white font-bold py-4 px-8 rounded-2xl transition-all shadow-2xl shadow-blue-500/50 hover:shadow-blue-500/60 hover:scale-105 btn-action text-lg flex items-center justify-center gap-3"
+      onClick={() => signIn("google", { callbackUrl })}
+      className="w-full cursor-pointer bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 text-white font-bold py-4 px-8 rounded-2xl transition-all shadow-2xl shadow-blue-500/50 hover:shadow-blue-500/60 hover:scale-105 btn-action text-lg flex items-center justify-center gap-3"
     >
       <svg className="w-6 h-6" viewBox="0 0 24 24" fill="currentColor">
         <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>

@@ -100,6 +100,87 @@ export const mobileSessions = pgTable(
   })
 );
 
+export const oauthClients = pgTable("oauth_clients", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  name: text("name").notNull(),
+  redirectUris: text("redirect_uris").array().notNull(),
+  createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull(),
+});
+
+export const oauthConnections = pgTable(
+  "oauth_connections",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull(),
+    lastUsedAt: timestamp("last_used_at", { mode: "date" }),
+    revokedAt: timestamp("revoked_at", { mode: "date" }),
+  },
+  (table) => ({
+    userIdIdx: index("idx_oauth_connections_user_id").on(table.userId),
+    clientIdIdx: index("idx_oauth_connections_client_id").on(table.clientId),
+  })
+);
+
+export const oauthCodes = pgTable(
+  "oauth_codes",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.id, { onDelete: "cascade" }),
+    // Set when the code is exchanged, so a replayed code can revoke what it created.
+    connectionId: text("connection_id").references(() => oauthConnections.id, {
+      onDelete: "cascade",
+    }),
+    codeHash: text("code_hash").notNull().unique(),
+    codeChallenge: text("code_challenge").notNull(),
+    redirectUri: text("redirect_uri").notNull(),
+    expiresAt: timestamp("expires_at", { mode: "date" }).notNull(),
+    usedAt: timestamp("used_at", { mode: "date" }),
+    createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull(),
+  },
+  (table) => ({
+    userIdIdx: index("idx_oauth_codes_user_id").on(table.userId),
+    clientIdIdx: index("idx_oauth_codes_client_id").on(table.clientId),
+  })
+);
+
+export const oauthTokens = pgTable(
+  "oauth_tokens",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => oauthConnections.id, { onDelete: "cascade" }),
+    accessTokenHash: text("access_token_hash").notNull().unique(),
+    accessExpiresAt: timestamp("access_expires_at", { mode: "date" }).notNull(),
+    refreshTokenHash: text("refresh_token_hash").notNull().unique(),
+    refreshExpiresAt: timestamp("refresh_expires_at", { mode: "date" }).notNull(),
+    refreshUsedAt: timestamp("refresh_used_at", { mode: "date" }),
+    createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull(),
+  },
+  (table) => ({
+    connectionIdIdx: index("idx_oauth_tokens_connection_id").on(table.connectionId),
+  })
+);
+
 export const verificationTokens = pgTable(
   "verificationTokens",
   {

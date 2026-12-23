@@ -54,7 +54,7 @@ export function requestedMobileRedirectUri(request: Request): string {
   return redirectUri.replace(/^http:\/\/localhost(?=:\d+\/callback$)/, "http://127.0.0.1");
 }
 
-export function requestOrigin(request: Request): string {
+export function requestOrigin(request: Pick<Request, "headers" | "url">): string {
   const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
   const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
   const host = forwardedHost || request.headers.get("host");

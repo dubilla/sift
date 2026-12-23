@@ -3,7 +3,8 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
 import { DELETE, GET, POST } from "./route";
 
-vi.mock("@/lib/mobile-auth", () => ({
+vi.mock("@/lib/mobile-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/mobile-auth")>()),
   getCurrentSession: vi.fn(),
 }));
 
@@ -78,7 +79,7 @@ describe("transport", () => {
     const response = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
 
     expect(response.status).toBe(401);
-    expect(response.headers.get("WWW-Authenticate")).toBe("Bearer");
+    expect(response.headers.get("WWW-Authenticate")).toMatch(/^Bearer resource_metadata=/);
     expect(await response.json()).toEqual({
       jsonrpc: "2.0",
       id: null,
