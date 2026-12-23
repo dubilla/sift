@@ -1,329 +1,176 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+// @vitest-environment node
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/db", async () => {
+  const { createPgliteDb } = await import("@/lib/test-utils/pglite-db");
+  return { db: await createPgliteDb() };
+});
+vi.mock("@/lib/mobile-auth", () => ({ getCurrentSession: vi.fn() }));
+vi.mock("@/auth", () => ({ auth: vi.fn() }));
+
+import { db } from "@/db";
+import { activityLog, asanaSettings, asanaTasks } from "@/db/schema";
+import { getCurrentSession } from "@/lib/mobile-auth";
+import {
+  connect,
+  connectOAuth,
+  createEmail,
+  createUser,
+  stubProviders,
+} from "@/lib/test-utils/task-managers";
 import { POST } from "./route";
 
-vi.mock("@/auth", () => ({
-  auth: vi.fn(),
-}));
+const TASK = { name: "Test Task", workspaceGid: "workspace-9" };
 
-vi.mock("@/db", () => ({
-  db: {
-    select: vi.fn(),
-    insert: vi.fn(),
-    update: vi.fn(),
-  },
-}));
+let userId: string;
 
-vi.mock("@/db/schema", () => ({
-  asanaTasks: {
-    id: "id",
-    userId: "userId",
-    emailId: "emailId",
-  },
-  activityLog: {
-    id: "id",
-    userId: "userId",
-    action: "action",
-  },
-  asanaSettings: {
-    userId: "userId",
-    asanaUserGid: "asanaUserGid",
-  },
-}));
+function post(body: unknown) {
+  return POST(
+    new Request("http://localhost/api/asana/tasks", {
+      method: "POST",
+      body: JSON.stringify(body),
+    })
+  );
+}
 
-vi.mock("drizzle-orm", () => ({
-  eq: vi.fn((col, val) => ({ type: "eq", col, val })),
-}));
+function savedTasks() {
+  return db.select().from(asanaTasks).where(eq(asanaTasks.userId, userId));
+}
 
-vi.mock("@/lib/services/token", () => ({
-  getValidAccessTokenForProvider: vi.fn(),
-}));
+beforeEach(async () => {
+  userId = (await createUser()).id;
+  vi.mocked(getCurrentSession).mockResolvedValue({ user: { id: userId } });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+});
 
-vi.mock("@/lib/services/asana", () => ({
-  createTask: vi.fn(),
-  getCurrentUser: vi.fn(),
-}));
-
-import { auth } from "@/auth";
-import { db } from "@/db";
-import { getValidAccessTokenForProvider } from "@/lib/services/token";
-import { createTask, getCurrentUser } from "@/lib/services/asana";
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("POST /api/asana/tasks", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it("returns 401 when user is not authenticated", async () => {
-    vi.mocked(auth).mockResolvedValue(null as any);
-
-    const request = new Request("http://localhost/api/asana/tasks", {
-      method: "POST",
-      body: JSON.stringify({ name: "Test Task", workspaceGid: "ws123" }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
+    vi.mocked(getCurrentSession).mockResolvedValue(null);
+    const response = await post(TASK);
     expect(response.status).toBe(401);
-    expect(data.error).toBe("Unauthorized");
+    expect(await response.json()).toEqual({ error: "Unauthorized" });
   });
 
-  it("returns 400 when task name is missing", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
-
-    const request = new Request("http://localhost/api/asana/tasks", {
-      method: "POST",
-      body: JSON.stringify({ workspaceGid: "ws123" }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
+  it.each([
+    ["task name", { workspaceGid: "workspace-9" }, "Task name is required"],
+    ["workspace", { name: "Test Task" }, "Workspace is required"],
+  ])("returns 400 when %s is missing", async (_label, body, error) => {
+    const response = await post(body);
     expect(response.status).toBe(400);
-    expect(data.error).toBe("Task name is required");
+    expect(await response.json()).toEqual({ error });
   });
 
-  it("returns 400 when workspace is missing", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
+  it("creates the task, assigns it to the user and links it to the email", async () => {
+    await connect(userId, "asana");
+    const { created } = stubProviders();
+    const email = await createEmail(userId);
 
-    const request = new Request("http://localhost/api/asana/tasks", {
-      method: "POST",
-      body: JSON.stringify({ name: "Test Task" }),
+    const response = await post({
+      ...TASK,
+      notes: "Notes",
+      projectGid: "project-9",
+      dueOn: "2027-01-08",
+      emailId: email.id,
     });
 
-    const response = await POST(request);
-    const data = await response.json();
-
-    expect(response.status).toBe(400);
-    expect(data.error).toBe("Workspace is required");
-  });
-
-  it("creates task with assignee when asanaUserGid exists in settings", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
-
-    const mockSettings = {
-      userId: "user123",
-      asanaUserGid: "asana-user-123",
-    };
-
-    const mockTask = {
-      gid: "task123",
-      name: "Test Task",
-      permalink_url: "https://app.asana.com/0/task123",
-    };
-
-    const mockLimit = vi.fn().mockResolvedValue([mockSettings]);
-    const mockWhere = vi.fn(() => ({ limit: mockLimit }));
-    const mockFrom = vi.fn(() => ({ where: mockWhere }));
-
-    vi.mocked(db.select).mockReturnValue({ from: mockFrom } as any);
-    vi.mocked(getValidAccessTokenForProvider).mockResolvedValue(
-      "asana-access-token"
-    );
-    vi.mocked(createTask).mockResolvedValue(mockTask as any);
-
-    const mockValues = vi.fn().mockResolvedValue({});
-    vi.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
-
-    const request = new Request("http://localhost/api/asana/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Test Task",
-        notes: "Test notes",
-        workspaceGid: "ws123",
-        projectGid: "proj123",
-        emailId: "email123",
-      }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
+    const url = "https://asana.example.com/task-1";
     expect(response.status).toBe(200);
-    expect(data.success).toBe(true);
-    expect(data.task.gid).toBe("task123");
-    expect(createTask).toHaveBeenCalledWith("asana-access-token", {
-      name: "Test Task",
-      notes: "Test notes",
-      projectGid: "proj123",
-      workspaceGid: "ws123",
-      dueOn: undefined,
-      assigneeGid: "asana-user-123",
+    expect(await response.json()).toEqual({
+      success: true,
+      task: { gid: "task-1", name: "Test Task", url },
     });
+    expect(created).toEqual([
+      {
+        url: "https://app.asana.com/api/1.0/tasks",
+        authorization: "Bearer asana-token",
+        body: {
+          data: {
+            name: "Test Task",
+            notes: "Notes",
+            workspace: "workspace-9",
+            projects: ["project-9"],
+            due_on: "2027-01-08",
+            assignee: "asana-me",
+          },
+        },
+      },
+    ]);
+    expect(await savedTasks()).toEqual([
+      expect.objectContaining({
+        emailId: email.id,
+        asanaTaskGid: "task-1",
+        asanaTaskUrl: url,
+        taskName: "Test Task",
+      }),
+    ]);
+    const log = await db.select().from(activityLog).where(eq(activityLog.userId, userId));
+    expect(log).toEqual([
+      expect.objectContaining({ action: "create_asana_task", emailId: email.id }),
+    ]);
   });
 
-  it("fetches and stores asanaUserGid when not in settings", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
-
-    const mockSettings = {
-      userId: "user123",
-      asanaUserGid: null,
-    };
-
-    const mockAsanaUser = {
-      gid: "asana-user-456",
-      name: "Test User",
-      email: "test@example.com",
-    };
-
-    const mockTask = {
-      gid: "task456",
-      name: "Test Task",
-      permalink_url: "https://app.asana.com/0/task456",
-    };
-
-    const mockLimit = vi.fn().mockResolvedValue([mockSettings]);
-    const mockWhere = vi.fn(() => ({ limit: mockLimit }));
-    const mockFrom = vi.fn(() => ({ where: mockWhere }));
-
-    vi.mocked(db.select).mockReturnValue({ from: mockFrom } as any);
-    vi.mocked(getValidAccessTokenForProvider).mockResolvedValue(
-      "asana-access-token"
-    );
-    vi.mocked(getCurrentUser).mockResolvedValue(mockAsanaUser as any);
-    vi.mocked(createTask).mockResolvedValue(mockTask as any);
-
-    const mockSet = vi.fn().mockReturnValue({
-      where: vi.fn().mockResolvedValue({}),
+  it("creates a task without an email or optional fields", async () => {
+    await connect(userId, "asana");
+    const { created } = stubProviders();
+    expect((await post(TASK)).status).toBe(200);
+    expect(created[0].body).toEqual({
+      data: { name: "Test Task", workspace: "workspace-9", assignee: "asana-me" },
     });
-    vi.mocked(db.update).mockReturnValue({ set: mockSet } as any);
-
-    const mockValues = vi.fn().mockResolvedValue({});
-    vi.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
-
-    const request = new Request("http://localhost/api/asana/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Test Task",
-        workspaceGid: "ws123",
-      }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(getCurrentUser).toHaveBeenCalledWith("asana-access-token");
-    expect(createTask).toHaveBeenCalledWith("asana-access-token", {
-      name: "Test Task",
-      notes: undefined,
-      projectGid: undefined,
-      workspaceGid: "ws123",
-      dueOn: undefined,
-      assigneeGid: "asana-user-456",
-    });
-    expect(mockSet).toHaveBeenCalledWith({ asanaUserGid: "asana-user-456" });
+    expect(await savedTasks()).toEqual([expect.objectContaining({ emailId: null })]);
   });
 
-  it("creates task without assignee when getCurrentUser fails", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
+  it("returns 404 and creates nothing for another user's email", async () => {
+    await connect(userId, "asana");
+    const { fetchMock } = stubProviders();
+    const email = await createEmail((await createUser()).id);
+    const response = await post({ ...TASK, emailId: email.id });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Email not found" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await savedTasks()).toEqual([]);
+  });
 
-    const mockLimit = vi.fn().mockResolvedValue([]);
-    const mockWhere = vi.fn(() => ({ limit: mockLimit }));
-    const mockFrom = vi.fn(() => ({ where: mockWhere }));
+  it("fetches and stores the assignee when it isn't saved yet", async () => {
+    await connectOAuth(userId, "asana");
+    const { created } = stubProviders();
+    expect((await post(TASK)).status).toBe(200);
+    expect(created[0].body.data.assignee).toBe("asana-fetched");
+    const [settings] = await db
+      .select()
+      .from(asanaSettings)
+      .where(eq(asanaSettings.userId, userId));
+    expect(settings.asanaUserGid).toBe("asana-fetched");
+  });
 
-    vi.mocked(db.select).mockReturnValue({ from: mockFrom } as any);
-    vi.mocked(getValidAccessTokenForProvider).mockResolvedValue(
-      "asana-access-token"
-    );
-    vi.mocked(getCurrentUser).mockRejectedValue(
-      new Error("Failed to get user")
-    );
-
-    const mockTask = {
-      gid: "task789",
-      name: "Test Task",
-      permalink_url: "https://app.asana.com/0/task789",
-    };
-
-    vi.mocked(createTask).mockResolvedValue(mockTask as any);
-
-    const mockValues = vi.fn().mockResolvedValue({});
-    vi.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
-
-    const request = new Request("http://localhost/api/asana/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Test Task",
-        workspaceGid: "ws123",
-      }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(createTask).toHaveBeenCalledWith("asana-access-token", {
-      name: "Test Task",
-      notes: undefined,
-      projectGid: undefined,
-      workspaceGid: "ws123",
-      dueOn: undefined,
-      assigneeGid: undefined,
-    });
+  it("creates the task unassigned when the assignee can't be fetched", async () => {
+    await connectOAuth(userId, "asana");
+    const { created } = stubProviders({ asanaUserStatus: 500 });
+    expect((await post(TASK)).status).toBe(200);
+    expect(created[0].body.data).not.toHaveProperty("assignee");
   });
 
   it("returns 403 when Asana is not connected", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
-
-    vi.mocked(getValidAccessTokenForProvider).mockRejectedValue(
-      new Error("No asana account found for user")
-    );
-
-    const request = new Request("http://localhost/api/asana/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Test Task",
-        workspaceGid: "ws123",
-      }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
+    const { fetchMock } = stubProviders();
+    const response = await post(TASK);
     expect(response.status).toBe(403);
-    expect(data.error).toBe("Asana not connected");
+    expect(await response.json()).toEqual({ error: "Asana not connected" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("returns 500 on task creation failure", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
-
-    const mockLimit = vi.fn().mockResolvedValue([]);
-    const mockWhere = vi.fn(() => ({ limit: mockLimit }));
-    const mockFrom = vi.fn(() => ({ where: mockWhere }));
-
-    vi.mocked(db.select).mockReturnValue({ from: mockFrom } as any);
-    vi.mocked(getValidAccessTokenForProvider).mockResolvedValue(
-      "asana-access-token"
-    );
-    vi.mocked(createTask).mockRejectedValue(new Error("Asana API error"));
-
-    const request = new Request("http://localhost/api/asana/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Test Task",
-        workspaceGid: "ws123",
-      }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
-    expect(response.status).toBe(500);
-    expect(data.error).toBe("Failed to create task");
+  it.each([
+    [401, "Asana rejects the saved token", 401],
+    [500, "task creation fails", 503],
+  ])("returns %i when %s", async (expected, _label, status) => {
+    await connect(userId, "asana");
+    stubProviders({ status });
+    expect((await post(TASK)).status).toBe(expected);
+    expect(await savedTasks()).toEqual([]);
   });
 });

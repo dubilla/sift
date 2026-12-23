@@ -65,6 +65,7 @@ export default async function NewAuthorizationPage({
         <ul className="mt-2 list-disc pl-5 space-y-1 text-gray-900">
           <li>Read your tags, and the sender, subject and preview of your emails</li>
           <li>Archive threads in Sift and Gmail</li>
+          <li>Create tasks from your emails in Asana, Todoist or Crew</li>
         </ul>
       </div>
       <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900 break-words">

@@ -1,11 +1,7 @@
+import { taskErrorResponse } from "@/lib/api/task-error";
 import { getCurrentSession } from "@/lib/mobile-auth";
-import { db } from "@/db";
-import { asanaTasks, activityLog, asanaSettings } from "@/db/schema";
-import { getValidAccessTokenForProvider } from "@/lib/services/token";
-import { createTask, getCurrentUser } from "@/lib/services/asana";
-import { reauthErrorResponse } from "@/lib/api/token-error";
+import { createAsanaTask } from "@/lib/services/create-task";
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
 
 export async function POST(request: Request) {
   try {
@@ -32,69 +28,13 @@ export async function POST(request: Request) {
       );
     }
 
-    const accessToken = await getValidAccessTokenForProvider(
-      session.user.id,
-      "asana"
-    );
-
-    // Get or fetch Asana user GID
-    let asanaUserGid: string | null = null;
-    const [settings] = await db
-      .select()
-      .from(asanaSettings)
-      .where(eq(asanaSettings.userId, session.user.id))
-      .limit(1);
-
-    if (settings?.asanaUserGid) {
-      asanaUserGid = settings.asanaUserGid;
-    } else {
-      // Fetch and store user GID
-      try {
-        const asanaUser = await getCurrentUser(accessToken);
-        asanaUserGid = asanaUser.gid;
-
-        // Store it for future use
-        if (settings) {
-          await db
-            .update(asanaSettings)
-            .set({ asanaUserGid: asanaUser.gid })
-            .where(eq(asanaSettings.userId, session.user.id));
-        } else {
-          await db.insert(asanaSettings).values({
-            userId: session.user.id,
-            asanaUserGid: asanaUser.gid,
-          });
-        }
-      } catch (err) {
-        console.error("Error fetching Asana user GID:", err);
-        // Continue without assignee if fetch fails
-      }
-    }
-
-    const task = await createTask(accessToken, {
+    const task = await createAsanaTask(session.user.id, {
       name,
       notes,
       projectGid,
       workspaceGid,
       dueOn,
-      assigneeGid: asanaUserGid || undefined,
-    });
-
-    // Store the task in our database
-    await db.insert(asanaTasks).values({
-      userId: session.user.id,
-      emailId: emailId || null,
-      asanaTaskGid: task.gid,
-      asanaTaskUrl: task.permalink_url,
-      taskName: name,
-    });
-
-    // Log activity
-    await db.insert(activityLog).values({
-      id: crypto.randomUUID(),
-      userId: session.user.id,
-      action: "create_asana_task",
-      emailId: emailId || null,
+      emailId,
     });
 
     return NextResponse.json({
@@ -107,20 +47,6 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("Error in /api/asana/tasks:", error);
-
-    const reauth = reauthErrorResponse(error);
-    if (reauth) return reauth;
-
-    if (error instanceof Error && error.message.includes("No asana account")) {
-      return NextResponse.json(
-        { error: "Asana not connected" },
-        { status: 403 }
-      );
-    }
-
-    return NextResponse.json(
-      { error: "Failed to create task" },
-      { status: 500 }
-    );
+    return taskErrorResponse(error);
   }
 }

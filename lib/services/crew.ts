@@ -1,3 +1,5 @@
+import { ProviderUnauthorizedError } from "./provider-error";
+
 export interface CrewTask {
   id: string;
   url: string;
@@ -40,7 +42,10 @@ export async function createTask(
   if (!response.ok) {
     const error = await response.text();
     console.error(`Crew API error (${response.status}):`, error);
-    throw new Error(`Crew API error: ${response.status}`);
+    const message = `Crew API error: ${response.status}`;
+    throw response.status === 401
+      ? new ProviderUnauthorizedError(message)
+      : new Error(message);
   }
 
   const data = (await response.json()) as { task: CrewApiTask };

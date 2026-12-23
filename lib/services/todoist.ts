@@ -1,3 +1,5 @@
+import { ProviderUnauthorizedError } from "./provider-error";
+
 const TODOIST_API_BASE = "https://api.todoist.com/api/v1";
 
 export interface TodoistProject {
@@ -28,7 +30,10 @@ async function todoistFetch<T>(
   if (!response.ok) {
     const error = await response.text();
     console.error(`Todoist API error (${response.status}):`, error);
-    throw new Error(`Todoist API error: ${error}`);
+    const message = `Todoist API error: ${error}`;
+    throw response.status === 401
+      ? new ProviderUnauthorizedError(message)
+      : new Error(message);
   }
 
   return response.json();

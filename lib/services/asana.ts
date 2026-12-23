@@ -1,3 +1,5 @@
+import { ProviderUnauthorizedError } from "./provider-error";
+
 const ASANA_API_BASE = "https://app.asana.com/api/1.0";
 
 interface AsanaWorkspace {
@@ -37,7 +39,10 @@ async function asanaFetch<T>(
   if (!response.ok) {
     const error = await response.text();
     console.error(`Asana API error (${response.status}):`, error);
-    throw new Error(`Asana API error: ${error}`);
+    const message = `Asana API error: ${error}`;
+    throw response.status === 401
+      ? new ProviderUnauthorizedError(message)
+      : new Error(message);
   }
 
   const json: AsanaApiResponse<T> = await response.json();

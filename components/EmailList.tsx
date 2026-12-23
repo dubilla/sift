@@ -12,6 +12,7 @@ import CreateAsanaTaskModal from "./CreateAsanaTaskModal";
 import CreateTodoistTaskModal from "./CreateTodoistTaskModal";
 import CreateCrewTaskModal from "./CreateCrewTaskModal";
 import KeyboardShortcutsModal from "./KeyboardShortcutsModal";
+import { buildGmailThreadUrl } from "@/lib/utils/gmail-url";
 
 interface Thread {
   threadId: string;
@@ -48,12 +49,6 @@ interface EmailMessageData {
   bodyHtml: string;
   bodyText: string;
   archivedAt?: Date | null;
-}
-
-function buildGmailThreadUrl(threadId: string, userEmail: string): string {
-  const base = "https://mail.google.com/mail/";
-  const auth = userEmail ? `?authuser=${encodeURIComponent(userEmail)}` : "";
-  return `${base}${auth}#inbox/${threadId}`;
 }
 
 interface ThreadsPage {

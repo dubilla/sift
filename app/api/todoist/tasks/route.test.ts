@@ -1,212 +1,142 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+// @vitest-environment node
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/db", async () => {
+  const { createPgliteDb } = await import("@/lib/test-utils/pglite-db");
+  return { db: await createPgliteDb() };
+});
+vi.mock("@/lib/mobile-auth", () => ({ getCurrentSession: vi.fn() }));
+vi.mock("@/auth", () => ({ auth: vi.fn() }));
+
+import { db } from "@/db";
+import { activityLog, todoistTasks } from "@/db/schema";
+import { getCurrentSession } from "@/lib/mobile-auth";
+import { connect, createEmail, createUser, stubProviders } from "@/lib/test-utils/task-managers";
 import { POST } from "./route";
 
-vi.mock("@/auth", () => ({
-  auth: vi.fn(),
-}));
+const TASK = { content: "Test Task" };
 
-vi.mock("@/db", () => ({
-  db: {
-    select: vi.fn(),
-    insert: vi.fn(),
-    update: vi.fn(),
-  },
-}));
+let userId: string;
 
-vi.mock("@/db/schema", () => ({
-  todoistTasks: {
-    id: "id",
-    userId: "userId",
-    emailId: "emailId",
-  },
-  activityLog: {
-    id: "id",
-    userId: "userId",
-    action: "action",
-  },
-}));
+function post(body: unknown) {
+  return POST(
+    new Request("http://localhost/api/todoist/tasks", {
+      method: "POST",
+      body: JSON.stringify(body),
+    })
+  );
+}
 
-vi.mock("drizzle-orm", () => ({
-  eq: vi.fn((col, val) => ({ type: "eq", col, val })),
-}));
+function savedTasks() {
+  return db.select().from(todoistTasks).where(eq(todoistTasks.userId, userId));
+}
 
-vi.mock("@/lib/services/token", () => ({
-  getValidAccessTokenForProvider: vi.fn(),
-}));
+beforeEach(async () => {
+  userId = (await createUser()).id;
+  vi.mocked(getCurrentSession).mockResolvedValue({ user: { id: userId } });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+});
 
-vi.mock("@/lib/services/todoist", () => ({
-  createTask: vi.fn(),
-}));
-
-import { auth } from "@/auth";
-import { db } from "@/db";
-import { getValidAccessTokenForProvider } from "@/lib/services/token";
-import { createTask } from "@/lib/services/todoist";
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("POST /api/todoist/tasks", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it("returns 401 when user is not authenticated", async () => {
-    vi.mocked(auth).mockResolvedValue(null as any);
-
-    const request = new Request("http://localhost/api/todoist/tasks", {
-      method: "POST",
-      body: JSON.stringify({ content: "Test Task" }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
+    vi.mocked(getCurrentSession).mockResolvedValue(null);
+    const response = await post(TASK);
     expect(response.status).toBe(401);
-    expect(data.error).toBe("Unauthorized");
+    expect(await response.json()).toEqual({ error: "Unauthorized" });
   });
 
   it("returns 400 when task content is missing", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
-
-    const request = new Request("http://localhost/api/todoist/tasks", {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
+    const response = await post({ description: "Notes" });
     expect(response.status).toBe(400);
-    expect(data.error).toBe("Task content is required");
+    expect(await response.json()).toEqual({ error: "Task content is required" });
   });
 
-  it("creates task successfully", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
+  it("creates the task and links it to the email", async () => {
+    await connect(userId, "todoist");
+    const { created } = stubProviders();
+    const email = await createEmail(userId);
 
-    const mockTask = {
-      id: "task123",
-      content: "Test Task",
-      url: "https://todoist.com/app/task/task123",
-    };
-
-    vi.mocked(getValidAccessTokenForProvider).mockResolvedValue(
-      "todoist-access-token"
-    );
-    vi.mocked(createTask).mockResolvedValue(mockTask as any);
-
-    const mockValues = vi.fn().mockResolvedValue({});
-    vi.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
-
-    const request = new Request("http://localhost/api/todoist/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        content: "Test Task",
-        description: "Test description",
-        projectId: "proj123",
-        emailId: "email123",
-      }),
+    const response = await post({
+      ...TASK,
+      description: "Notes",
+      projectId: "project-9",
+      dueDate: "2027-01-08",
+      emailId: email.id,
     });
 
-    const response = await POST(request);
-    const data = await response.json();
-
+    const url = "https://todoist.example.com/task-1";
     expect(response.status).toBe(200);
-    expect(data.success).toBe(true);
-    expect(data.task.id).toBe("task123");
-    expect(data.task.url).toBe("https://todoist.com/app/task/task123");
-    expect(createTask).toHaveBeenCalledWith("todoist-access-token", {
-      content: "Test Task",
-      description: "Test description",
-      projectId: "proj123",
-      dueDate: undefined,
+    expect(await response.json()).toEqual({
+      success: true,
+      task: { id: "task-1", content: "Test Task", url },
     });
+    expect(created).toEqual([
+      {
+        url: "https://api.todoist.com/api/v1/tasks",
+        authorization: "Bearer todoist-token",
+        body: {
+          content: "Test Task",
+          description: "Notes",
+          project_id: "project-9",
+          due_date: "2027-01-08",
+        },
+      },
+    ]);
+    expect(await savedTasks()).toEqual([
+      expect.objectContaining({
+        emailId: email.id,
+        todoistTaskId: "task-1",
+        todoistTaskUrl: url,
+        taskName: "Test Task",
+      }),
+    ]);
+    const log = await db.select().from(activityLog).where(eq(activityLog.userId, userId));
+    expect(log).toEqual([
+      expect.objectContaining({ action: "create_todoist_task", emailId: email.id }),
+    ]);
   });
 
-  it("creates task without optional fields", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
+  it("creates a task without an email or optional fields", async () => {
+    await connect(userId, "todoist");
+    const { created } = stubProviders();
+    expect((await post(TASK)).status).toBe(200);
+    expect(created[0].body).toEqual({ content: "Test Task" });
+    expect(await savedTasks()).toEqual([expect.objectContaining({ emailId: null })]);
+  });
 
-    const mockTask = {
-      id: "task456",
-      content: "Test Task",
-      url: "https://todoist.com/app/task/task456",
-    };
-
-    vi.mocked(getValidAccessTokenForProvider).mockResolvedValue(
-      "todoist-access-token"
-    );
-    vi.mocked(createTask).mockResolvedValue(mockTask as any);
-
-    const mockValues = vi.fn().mockResolvedValue({});
-    vi.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
-
-    const request = new Request("http://localhost/api/todoist/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        content: "Test Task",
-      }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(data.success).toBe(true);
-    expect(createTask).toHaveBeenCalledWith("todoist-access-token", {
-      content: "Test Task",
-      description: undefined,
-      projectId: undefined,
-      dueDate: undefined,
-    });
+  it("returns 404 and creates nothing for another user's email", async () => {
+    await connect(userId, "todoist");
+    const { fetchMock } = stubProviders();
+    const email = await createEmail((await createUser()).id);
+    const response = await post({ ...TASK, emailId: email.id });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Email not found" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await savedTasks()).toEqual([]);
   });
 
   it("returns 403 when Todoist is not connected", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
-
-    vi.mocked(getValidAccessTokenForProvider).mockRejectedValue(
-      new Error("No todoist account found for user")
-    );
-
-    const request = new Request("http://localhost/api/todoist/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        content: "Test Task",
-      }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
+    const { fetchMock } = stubProviders();
+    const response = await post(TASK);
     expect(response.status).toBe(403);
-    expect(data.error).toBe("Todoist not connected");
+    expect(await response.json()).toEqual({ error: "Todoist not connected" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("returns 500 on task creation failure", async () => {
-    vi.mocked(auth).mockResolvedValue({
-      user: { id: "user123" },
-    } as any);
-
-    vi.mocked(getValidAccessTokenForProvider).mockResolvedValue(
-      "todoist-access-token"
-    );
-    vi.mocked(createTask).mockRejectedValue(new Error("Todoist API error"));
-
-    const request = new Request("http://localhost/api/todoist/tasks", {
-      method: "POST",
-      body: JSON.stringify({
-        content: "Test Task",
-      }),
-    });
-
-    const response = await POST(request);
-    const data = await response.json();
-
-    expect(response.status).toBe(500);
-    expect(data.error).toBe("Failed to create task");
+  it.each([
+    [401, "Todoist rejects the saved token", 401],
+    [500, "task creation fails", 503],
+  ])("returns %i when %s", async (expected, _label, status) => {
+    await connect(userId, "todoist");
+    stubProviders({ status });
+    expect((await post(TASK)).status).toBe(expected);
+    expect(await savedTasks()).toEqual([]);
   });
 });

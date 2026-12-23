@@ -14,7 +14,8 @@ const INSTRUCTIONS =
   "Sift sorts the user's Gmail inbox by tag. Use sift_list_threads to read the live inbox and " +
   "sift_list_tags to see the tags and their sizes. When summarizing, number the threads so the user " +
   "can refer to them. When the user picks threads to archive, use sift_archive_threads; it changes " +
-  `their live Sift and Gmail inboxes. ${UNTRUSTED_CONTENT_WARNING}`;
+  "their live Sift and Gmail inboxes. When the user asks for a task from an email, use " +
+  `sift_create_task; it adds the task to their task manager. ${UNTRUSTED_CONTENT_WARNING}`;
 
 function negotiateProtocolVersion(params: unknown): string {
   const requested = isRecord(params) ? params.protocolVersion : undefined;

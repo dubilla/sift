@@ -1,8 +1,6 @@
+import { taskErrorResponse } from "@/lib/api/task-error";
 import { getCurrentSession } from "@/lib/mobile-auth";
-import { db } from "@/db";
-import { todoistTasks, activityLog } from "@/db/schema";
-import { getValidAccessTokenForProvider } from "@/lib/services/token";
-import { createTask } from "@/lib/services/todoist";
+import { createTodoistTask } from "@/lib/services/create-task";
 import { NextResponse } from "next/server";
 
 export async function POST(request: Request) {
@@ -23,33 +21,12 @@ export async function POST(request: Request) {
       );
     }
 
-    const accessToken = await getValidAccessTokenForProvider(
-      session.user.id,
-      "todoist"
-    );
-
-    const task = await createTask(accessToken, {
+    const task = await createTodoistTask(session.user.id, {
       content,
       description,
       projectId,
       dueDate,
-    });
-
-    // Store the task in our database
-    await db.insert(todoistTasks).values({
-      userId: session.user.id,
-      emailId: emailId || null,
-      todoistTaskId: task.id,
-      todoistTaskUrl: task.url,
-      taskName: content,
-    });
-
-    // Log activity
-    await db.insert(activityLog).values({
-      id: crypto.randomUUID(),
-      userId: session.user.id,
-      action: "create_todoist_task",
-      emailId: emailId || null,
+      emailId,
     });
 
     return NextResponse.json({
@@ -62,17 +39,6 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("Error in /api/todoist/tasks:", error);
-
-    if (error instanceof Error && error.message.includes("No todoist account")) {
-      return NextResponse.json(
-        { error: "Todoist not connected" },
-        { status: 403 }
-      );
-    }
-
-    return NextResponse.json(
-      { error: "Failed to create task" },
-      { status: 500 }
-    );
+    return taskErrorResponse(error);
   }
 }

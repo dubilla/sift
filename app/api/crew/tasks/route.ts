@@ -1,8 +1,6 @@
+import { taskErrorResponse } from "@/lib/api/task-error";
 import { getCurrentSession } from "@/lib/mobile-auth";
-import { db } from "@/db";
-import { activityLog, crewSettings, crewTasks } from "@/db/schema";
-import { createTask } from "@/lib/services/crew";
-import { eq } from "drizzle-orm";
+import { createCrewTask } from "@/lib/services/create-task";
 import { NextResponse } from "next/server";
 
 export async function POST(request: Request) {
@@ -23,39 +21,12 @@ export async function POST(request: Request) {
       );
     }
 
-    const settings = await db
-      .select()
-      .from(crewSettings)
-      .where(eq(crewSettings.userId, session.user.id))
-      .limit(1);
-
-    if (settings.length === 0) {
-      return NextResponse.json(
-        { error: "Crew not connected" },
-        { status: 403 }
-      );
-    }
-
-    const task = await createTask(settings[0].baseUrl, settings[0].apiToken, {
+    const task = await createCrewTask(session.user.id, {
       title: title.trim(),
       description,
       dueDate,
       assignee,
-    });
-
-    await db.insert(crewTasks).values({
-      userId: session.user.id,
-      emailId: emailId || null,
-      crewTaskId: task.id,
-      crewTaskUrl: task.url,
-      taskName: task.title,
-    });
-
-    await db.insert(activityLog).values({
-      id: crypto.randomUUID(),
-      userId: session.user.id,
-      action: "create_crew_task",
-      emailId: emailId || null,
+      emailId,
     });
 
     return NextResponse.json({
@@ -68,9 +39,6 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("Error in /api/crew/tasks:", error);
-    return NextResponse.json(
-      { error: "Failed to create task" },
-      { status: 500 }
-    );
+    return taskErrorResponse(error);
   }
 }
