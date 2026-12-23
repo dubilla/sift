@@ -185,6 +185,27 @@ describe("sift_create_task", () => {
       await expectToolError({ emailId: email.id, title: TITLE }, "check their task manager");
       expect(await savedTasks(manager)).toEqual([]);
     });
+
+    it("gives up on a task manager that never answers, and a later call still works", async () => {
+      await connect(user.id, manager);
+      const email = await createEmail(user.id);
+      const timeout = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockReturnValue(AbortSignal.abort(new DOMException("Timed out", "TimeoutError")));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((_url: string, init?: RequestInit) =>
+          init?.signal?.aborted ? Promise.reject(init.signal.reason) : new Promise(() => {})
+        )
+      );
+      await expectToolError({ emailId: email.id, title: TITLE }, "check their task manager");
+      expect(await savedTasks(manager)).toEqual([]);
+
+      timeout.mockRestore();
+      stubProviders();
+      const { result } = await createTask({ emailId: email.id, title: TITLE });
+      expect(result.structuredContent.status).toBe("created");
+    });
   });
 
   it("uses Asana when no task manager was chosen", async () => {

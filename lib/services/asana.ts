@@ -1,4 +1,4 @@
-import { ProviderUnauthorizedError } from "./provider-error";
+import { PROVIDER_TIMEOUT_MS, ProviderUnauthorizedError } from "./provider-error";
 
 const ASANA_API_BASE = "https://app.asana.com/api/1.0";
 
@@ -29,6 +29,7 @@ async function asanaFetch<T>(
 ): Promise<T> {
   const response = await fetch(`${ASANA_API_BASE}${endpoint}`, {
     ...options,
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/json",

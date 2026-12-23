@@ -1,4 +1,4 @@
-import { ProviderUnauthorizedError } from "./provider-error";
+import { PROVIDER_TIMEOUT_MS, ProviderUnauthorizedError } from "./provider-error";
 
 export interface CrewTask {
   id: string;
@@ -27,6 +27,7 @@ export async function createTask(
 
   const response = await fetch(`${trimmedBase}/api/v1/tasks`, {
     method: "POST",
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${apiToken}`,
       "Content-Type": "application/json",

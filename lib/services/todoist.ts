@@ -1,4 +1,4 @@
-import { ProviderUnauthorizedError } from "./provider-error";
+import { PROVIDER_TIMEOUT_MS, ProviderUnauthorizedError } from "./provider-error";
 
 const TODOIST_API_BASE = "https://api.todoist.com/api/v1";
 
@@ -20,6 +20,7 @@ async function todoistFetch<T>(
 ): Promise<T> {
   const response = await fetch(`${TODOIST_API_BASE}${endpoint}`, {
     ...options,
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/json",

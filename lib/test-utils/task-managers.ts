@@ -9,10 +9,9 @@ import {
   users,
   userSettings,
 } from "@/db/schema";
+import type { TaskManager } from "@/lib/services/create-task";
 
 export const CREW_URL = "https://crew.example.com";
-
-type TaskManager = "asana" | "todoist" | "crew";
 
 export async function createUser() {
   const [user] = await db
