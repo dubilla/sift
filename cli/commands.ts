@@ -8,12 +8,13 @@ import {
   DEFAULT_SINCE,
   MAX_EMAIL_LIMIT,
   parseSince,
+  type ClassifyDryRun,
   type EmailDetail,
   type EmailsReport,
   type HealthReport,
 } from "../lib/diagnostics";
 import { deleteCredential, loadCredential, saveCredential, type Credential } from "./credentials";
-import { formatEmailDetail, formatEmailsTable, formatHealthTable } from "./format";
+import { formatClassifyDryRun, formatEmailDetail, formatEmailsTable, formatHealthTable } from "./format";
 
 // The production deployment. Override with SIFT_API_URL (e.g. http://localhost:3003
 // for local dev, or a preview deployment URL).
@@ -34,6 +35,9 @@ Commands:
   email <id> [--show-content] [--json]
                         Tags, corrections, activity and tasks for one email
                         (<id> is the Sift id or the Gmail message id)
+  classify <id> --dry-run [--json]
+                        Rerun the classifier on one email without saving, next
+                        to its current tags
 
 Environment:
   SIFT_API_URL          API base URL (default: ${DEFAULT_API_URL})`;
@@ -99,11 +103,12 @@ async function requireCredential(base: string): Promise<Credential> {
   return credential;
 }
 
-// GET a diagnostics endpoint as the logged-in user and parse the JSON body.
-async function diagnosticsGet<T>(path: string, what: string): Promise<T> {
+// Call a diagnostics endpoint as the logged-in user and parse the JSON body.
+async function diagnosticsFetch<T>(path: string, what: string, method = "GET"): Promise<T> {
   const base = apiUrl();
   const credential = await requireCredential(base);
   const response = await apiFetch(base, path, {
+    method,
     headers: { authorization: `Bearer ${credential.token}` },
   });
 
@@ -136,7 +141,7 @@ export async function health(args: string[], io: Io = consoleIo): Promise<void> 
   const since = values.since!;
   checkSince(since);
 
-  const report = await diagnosticsGet<HealthReport>(
+  const report = await diagnosticsFetch<HealthReport>(
     `/api/diagnostics/health?since=${encodeURIComponent(since)}`,
     "Health check"
   );
@@ -172,7 +177,7 @@ export async function emails(args: string[], io: Io = consoleIo): Promise<void> 
   if (values.deleted) query.set("deleted", "1");
   if (values["show-content"]) query.set("content", "1");
 
-  const report = await diagnosticsGet<EmailsReport>(`/api/diagnostics/emails?${query}`, "Listing emails");
+  const report = await diagnosticsFetch<EmailsReport>(`/api/diagnostics/emails?${query}`, "Listing emails");
   io.out(values.json ? JSON.stringify(report, null, 2) : formatEmailsTable(report));
 }
 
@@ -190,11 +195,35 @@ export async function email(args: string[], io: Io = consoleIo): Promise<void> {
   }
 
   const query = values["show-content"] ? "?content=1" : "";
-  const detail = await diagnosticsGet<EmailDetail>(
+  const detail = await diagnosticsFetch<EmailDetail>(
     `/api/diagnostics/emails/${encodeURIComponent(positionals[0])}${query}`,
     "Fetching email"
   );
   io.out(values.json ? JSON.stringify(detail, null, 2) : formatEmailDetail(detail));
+}
+
+export async function classify(args: string[], io: Io = consoleIo): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      "dry-run": { type: "boolean", default: false },
+      json: { type: "boolean", default: false },
+    },
+  });
+  if (positionals.length !== 1 || !values["dry-run"]) {
+    throw new CliError("Usage: sift classify <id> --dry-run [--json]", 2);
+  }
+
+  const dryRun = await diagnosticsFetch<ClassifyDryRun>(
+    `/api/diagnostics/emails/${encodeURIComponent(positionals[0])}/classify`,
+    "Classifying email",
+    "POST"
+  );
+  io.out(values.json ? JSON.stringify(dryRun, null, 2) : formatClassifyDryRun(dryRun));
+  if (dryRun.outcome === "error") {
+    throw new CliError(dryRun.proposed.reason);
+  }
 }
 
 function openBrowser(url: string): void {
@@ -358,6 +387,9 @@ export async function main(argv: string[], io: Io = consoleIo): Promise<number> 
         return 0;
       case "email":
         await email(args, io);
+        return 0;
+      case "classify":
+        await classify(args, io);
         return 0;
       case undefined:
       case "help":

@@ -9,7 +9,7 @@ vi.mock("./credentials", () => ({
 
 import { DEFAULT_API_URL, main } from "./commands";
 import { deleteCredential, loadCredential } from "./credentials";
-import type { EmailDetail, EmailsReport, HealthReport } from "../lib/diagnostics";
+import type { ClassifyDryRun, EmailDetail, EmailsReport, HealthReport } from "../lib/diagnostics";
 
 const report: HealthReport = {
   window: { since: "24h", from: "2026-10-10T12:00:00.000Z", to: "2026-10-11T12:00:00.000Z" },
@@ -383,6 +383,79 @@ describe("sift CLI", () => {
       fetchMock.mockResolvedValue(Response.json({ error: "Email not found" }, { status: 404 }));
 
       const result = await run(["email", "nope"]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.err).toContain("Email not found");
+    });
+  });
+
+  describe("classify", () => {
+    const dryRun: ClassifyDryRun = {
+      email: { id: "e1", externalId: "gmail-1" },
+      proposed: { tag: "quick_action", source: "llm", confidence: 0.92, reason: "Asks a question" },
+      outcome: "tagged",
+      threshold: 0.7,
+      currentTags: [{ name: "archivable", source: "llm", confidence: 0.9, classifiedAt: "2026-10-11T10:06:00.000Z" }],
+    };
+
+    it("requires one id and --dry-run", async () => {
+      for (const argv of [["classify"], ["classify", "e1"], ["classify", "a", "b", "--dry-run"]]) {
+        const result = await run(argv);
+        expect(result.exitCode).toBe(2);
+        expect(result.err).toContain("Usage: sift classify <id> --dry-run");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("posts the dry run and prints the proposal next to the current tags", async () => {
+      fetchMock.mockResolvedValue(Response.json(dryRun));
+
+      const result = await run(["classify", "gmail/1", "--dry-run"]);
+
+      expect(result.exitCode).toBe(0);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe(`${DEFAULT_API_URL}/api/diagnostics/emails/gmail%2F1/classify`);
+      expect(init?.method).toBe("POST");
+      expect(result.out).toContain("Proposed:\n  quick_action [llm 0.92]\n  Asks a question");
+      expect(result.out).toContain("Current tags:\n  archivable [llm 0.90]");
+    });
+
+    it("says when the proposal is below the threshold", async () => {
+      fetchMock.mockResolvedValue(Response.json({ ...dryRun, outcome: "no_match", currentTags: [] }));
+
+      const result = await run(["classify", "e1", "--dry-run"]);
+
+      expect(result.out).toContain("below the 0.70 threshold");
+      expect(result.out).toContain("Current tags:\n  (none)");
+    });
+
+    it("prints raw JSON with --json", async () => {
+      fetchMock.mockResolvedValue(Response.json(dryRun));
+
+      const result = await run(["classify", "e1", "--dry-run", "--json"]);
+
+      expect(JSON.parse(result.out)).toEqual(dryRun);
+    });
+
+    it("exits 1 when the classifier failed, keeping the JSON on stdout", async () => {
+      const failed: ClassifyDryRun = {
+        ...dryRun,
+        proposed: { tag: null, source: "llm", confidence: 0, reason: "Classification failed: timeout" },
+        outcome: "error",
+      };
+      fetchMock.mockResolvedValue(Response.json(failed));
+
+      const result = await run(["classify", "e1", "--dry-run", "--json"]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.err).toContain("Classification failed: timeout");
+      expect(JSON.parse(result.out)).toEqual(failed);
+    });
+
+    it("reports a missing email", async () => {
+      fetchMock.mockResolvedValue(Response.json({ error: "Email not found" }, { status: 404 }));
+
+      const result = await run(["classify", "nope", "--dry-run"]);
 
       expect(result.exitCode).toBe(1);
       expect(result.err).toContain("Email not found");

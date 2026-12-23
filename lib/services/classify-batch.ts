@@ -57,6 +57,33 @@ export type StoredClassification = {
 };
 
 /**
+ * Run the classifier on a stored email without writing anything. Sync and the
+ * dry-run diagnostics endpoint both go through here, so they can't disagree
+ * about what the classifier sees.
+ */
+export function classifyRow(
+  email: EmailRow,
+  openaiApiKey: string,
+  userId: string
+): Promise<ClassificationResult> {
+  return classifyEmail(
+    {
+      id: email.id,
+      subject: email.subject,
+      from: email.from,
+      to: email.to,
+      snippet: email.snippet,
+      hasUnsubscribe: email.hasUnsubscribe || false,
+      listId: email.listId,
+      isNoreply: email.isNoreply || false,
+      recipientCount: email.recipientCount || 1,
+    },
+    openaiApiKey,
+    userId
+  );
+}
+
+/**
  * Classify one email, store its tag, and record the attempt. Every result that
  * names a known tag is stored, even below the threshold: readers hide
  * low-confidence tags, and the stored row marks the email as attempted so
@@ -71,21 +98,7 @@ export async function classifyAndStore(
 ): Promise<StoredClassification> {
   let result: ClassificationResult | null = null;
   try {
-    result = await classifyEmail(
-      {
-        id: email.id,
-        subject: email.subject,
-        from: email.from,
-        to: email.to,
-        snippet: email.snippet,
-        hasUnsubscribe: email.hasUnsubscribe || false,
-        listId: email.listId,
-        isNoreply: email.isNoreply || false,
-        recipientCount: email.recipientCount || 1,
-      },
-      openaiApiKey,
-      userId
-    );
+    result = await classifyRow(email, openaiApiKey, userId);
 
     if (!result.tag) {
       await recordAttemptSafely([email.id], "error", result.reason);
