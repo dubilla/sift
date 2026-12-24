@@ -7,9 +7,10 @@ vi.mock("./FilterModal", () => ({ default: () => null }));
 vi.mock("./CreateAsanaTaskModal", () => ({ default: () => null }));
 vi.mock("./CreateTodoistTaskModal", () => ({ default: () => null }));
 vi.mock("./SyncProgress", () => ({ SyncProgress: () => null }));
-vi.mock("@/lib/hooks/useBackgroundSync", () => ({
-  useBackgroundSync: () => ({ syncState: { status: "idle" }, startSync: vi.fn() }),
-}));
+vi.mock("@/lib/hooks/useBackgroundSync", () => {
+  const startSync = vi.fn();
+  return { useBackgroundSync: () => ({ syncState: { status: "idle" }, startSync }) };
+});
 
 const TODOIST_PATH = "M21 3H3v18h18V3zm-2.5 7.5l-5.25 3-5.25-3V8l5.25 3 5.25-3v2.5z";
 const ASANA_PATH =
@@ -297,5 +298,138 @@ describe("EmailList — keyboard shortcuts help", () => {
     const fetchMock = global.fetch as ReturnType<typeof vi.fn>;
     const archiveCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/archive"));
     expect(archiveCalls).toHaveLength(0);
+  });
+});
+
+describe("EmailList — unsubscribe", () => {
+  const open = vi.fn();
+  let unsubscribeCalls: { url: string; body: unknown }[];
+
+  async function setup(unsubscribeUrl: string | null, ok = true) {
+    unsubscribeCalls = [];
+    const newsletter = {
+      ...mockThread,
+      subject: "Weekly newsletter",
+      hasUnsubscribe: unsubscribeUrl !== null,
+      unsubscribeUrl,
+    };
+    const other = {
+      ...mockThread,
+      threadId: "thread-2",
+      latestEmailId: "email-2",
+      subject: "Lunch on Friday",
+    };
+    global.fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/unsubscribe")) {
+        unsubscribeCalls.push({ url, body: JSON.parse(init!.body as string) });
+        return { ok, json: async () => ({}) };
+      }
+      if (url.startsWith("/api/threads")) {
+        return {
+          ok: true,
+          json: async () => ({ threads: [newsletter, other], hasMore: false, totalMatching: 2 }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+    render(<EmailList userEmail="test@example.com" />);
+    await screen.findAllByText("Weekly newsletter");
+  }
+
+  const press = (key: string, init = {}) => fireEvent.keyDown(window, { key, ...init });
+  const isListed = (subject: string) => screen.queryAllByText(subject).length > 0;
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/");
+    open.mockReset();
+    vi.stubGlobal("open", open);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("opens the sender's page and archives the highlighted email on u", async () => {
+    await setup("https://example.com/unsubscribe");
+
+    press("j");
+    press("u");
+
+    expect(open.mock.calls).toEqual([
+      ["https://example.com/unsubscribe", "_blank", "noopener,noreferrer"],
+    ]);
+    expect(isListed("Weekly newsletter")).toBe(false);
+    expect(isListed("Lunch on Friday")).toBe(true);
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Archived. Finish unsubscribing in the new tab."
+    );
+    expect(unsubscribeCalls).toEqual([
+      {
+        url: `/api/emails/${mockThread.latestEmailId}/unsubscribe`,
+        body: { openedInClient: true },
+      },
+    ]);
+  });
+
+  it("opens a Gmail compose window for a mailto target and archives", async () => {
+    await setup("mailto:unsub@example.com?subject=stop");
+
+    press("j");
+    press("u");
+
+    const url = new URL(open.mock.calls[0][0]);
+    expect(url.hostname).toBe("mail.google.com");
+    expect(url.searchParams.get("to")).toBe("unsub@example.com");
+    expect(url.searchParams.get("su")).toBe("stop");
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Archived. Send the email in the new tab to unsubscribe."
+    );
+    expect(isListed("Weekly newsletter")).toBe(false);
+  });
+
+  it("does the same from the row's button", async () => {
+    await setup("https://example.com/unsubscribe");
+
+    fireEvent.click(screen.getByTitle("Unsubscribe and archive (u)"));
+
+    expect(open).toHaveBeenCalledOnce();
+    await waitFor(() => expect(unsubscribeCalls).toHaveLength(1));
+    expect(isListed("Weekly newsletter")).toBe(false);
+  });
+
+  it("puts the email back when archiving fails", async () => {
+    await setup("https://example.com/unsubscribe", false);
+
+    press("j");
+    press("u");
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Couldn't archive this email. You can still unsubscribe in the new tab."
+    );
+    expect(isListed("Weekly newsletter")).toBe(true);
+  });
+
+  it("does nothing without an unsubscribe target", async () => {
+    await setup(null);
+
+    press("j");
+    press("u");
+
+    expect(open).not.toHaveBeenCalled();
+    expect(unsubscribeCalls).toEqual([]);
+    expect(isListed("Weekly newsletter")).toBe(true);
+  });
+
+  it("does nothing when no email is highlighted, or while typing or holding the key", async () => {
+    await setup("https://example.com/unsubscribe");
+
+    press("u");
+    press("j");
+    fireEvent.keyDown(screen.getByLabelText("Search inbox"), { key: "u" });
+    press("u", { repeat: true });
+
+    expect(open).not.toHaveBeenCalled();
+    expect(isListed("Weekly newsletter")).toBe(true);
   });
 });

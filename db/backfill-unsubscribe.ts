@@ -159,7 +159,7 @@ async function backfillUnsubscribeData() {
 
                 const headers = emailData.data.payload?.headers || [];
                 const listUnsubscribeHeader = headers.find(
-                  (h) => h.name === "List-Unsubscribe"
+                  (h) => h.name?.toLowerCase() === "list-unsubscribe"
                 )?.value || "";
 
                 // Parse the header

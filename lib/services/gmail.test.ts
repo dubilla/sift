@@ -1,5 +1,21 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { batchArchiveEmails, getFullEmail } from "./gmail";
+import { batchArchiveEmails, getFullEmail, parseListUnsubscribe } from "./gmail";
+
+describe("parseListUnsubscribe", () => {
+  it.each([
+    ["<https://example.com/u?id=1>", "https://example.com/u?id=1"],
+    ["<mailto:unsub@example.com?subject=stop>", "mailto:unsub@example.com?subject=stop"],
+    ["<mailto:unsub@example.com>, <https://example.com/u>", "https://example.com/u"],
+    ["<HTTPS://example.com/U>", "https://example.com/U"],
+    ["<https://example.com/\r\n u?id=1>", "https://example.com/u?id=1"],
+  ])("finds the target in %j", (header, url) => {
+    expect(parseListUnsubscribe(header)).toEqual({ hasUnsubscribe: true, url });
+  });
+
+  it.each(["", "https://example.com/u", "<tel:123>"])("finds no target in %j", (header) => {
+    expect(parseListUnsubscribe(header)).toEqual({ hasUnsubscribe: false, url: null });
+  });
+});
 
 describe("getFullEmail", () => {
   // The Google client can hold on to the first fetch it sees, so the tests share one.

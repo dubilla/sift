@@ -13,6 +13,7 @@ import CreateTodoistTaskModal from "./CreateTodoistTaskModal";
 import CreateCrewTaskModal from "./CreateCrewTaskModal";
 import KeyboardShortcutsModal from "./KeyboardShortcutsModal";
 import { buildGmailThreadUrl } from "@/lib/utils/gmail-url";
+import { getUnsubscribeTarget } from "@/lib/utils/unsubscribe";
 
 interface Thread {
   threadId: string;
@@ -321,39 +322,45 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     }
   };
 
-  const handleUnsubscribe = async (emailId: string, threadId: string) => {
-    setUnsubscribingIds((prev) => new Set(prev).add(emailId));
+  const handleUnsubscribe = async (thread: Thread) => {
+    const target = getUnsubscribeTarget(thread.unsubscribeUrl, userEmail);
+    if (!target) return;
 
-    const originalThreads = [...threads];
+    const { threadId, latestEmailId } = thread;
+    window.open(target.href, "_blank", "noopener,noreferrer");
+
+    setUnsubscribingIds((prev) => new Set(prev).add(latestEmailId));
+    const index = threads.findIndex((t) => t.threadId === threadId);
     setThreads((prev) => prev.filter((t) => t.threadId !== threadId));
 
     try {
-      const response = await fetch(`/api/emails/${emailId}/unsubscribe`, {
+      const response = await fetch(`/api/emails/${latestEmailId}/unsubscribe`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ openedInClient: true }),
       });
 
-      const data = await response.json();
-
       if (!response.ok) {
-        throw new Error(data.error || "Failed to unsubscribe");
+        throw new Error("Failed to archive thread");
       }
 
-      if (data.requiresMailto) {
-        // Restore thread and open mailto link
-        setThreads(originalThreads);
-        window.location.href = data.mailtoUrl;
-        return;
-      }
-
+      showToast(
+        target.kind === "email"
+          ? "Archived. Send the email in the new tab to unsubscribe."
+          : "Archived. Finish unsubscribing in the new tab."
+      );
       window.dispatchEvent(new CustomEvent("emailArchived"));
-    } catch (err) {
-      setThreads(originalThreads);
-      setError(err instanceof Error ? err.message : "Failed to unsubscribe");
-      setTimeout(() => setError(null), 5000);
+    } catch {
+      setThreads((prev) =>
+        prev.some((t) => t.threadId === threadId)
+          ? prev
+          : [...prev.slice(0, index), thread, ...prev.slice(index)]
+      );
+      showToast("Couldn't archive this email. You can still unsubscribe in the new tab.");
     } finally {
       setUnsubscribingIds((prev) => {
         const next = new Set(prev);
-        next.delete(emailId);
+        next.delete(latestEmailId);
         return next;
       });
     }
@@ -783,6 +790,16 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
         if (targetThread && !archivingIds.has(targetThread.threadId)) {
           handleArchiveThread(targetThread.threadId);
         }
+      } else if (key === "u") {
+        const targetThread = highlightedIndex === null ? undefined : threads[highlightedIndex];
+        if (
+          targetThread?.hasUnsubscribe &&
+          !e.repeat &&
+          !unsubscribingIds.has(targetThread.latestEmailId)
+        ) {
+          e.preventDefault();
+          handleUnsubscribe(targetThread);
+        }
       } else if (key === "t") {
         e.preventDefault();
         const targetIndex = highlightedIndex ?? 0;
@@ -807,7 +824,7 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threads, highlightedIndex, archivingIds, filterModalOpen, asanaModalOpen, todoistModalOpen, crewModalOpen, shortcutsModalOpen, userEmail]);
+  }, [threads, highlightedIndex, archivingIds, unsubscribingIds, filterModalOpen, asanaModalOpen, todoistModalOpen, crewModalOpen, shortcutsModalOpen, userEmail]);
 
   if (loading || syncing) {
     return (
@@ -1267,11 +1284,11 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleUnsubscribe(thread.latestEmailId, thread.threadId);
+                                  handleUnsubscribe(thread);
                                   setOpenMenuThreadId(null);
                                 }}
                                 disabled={isUnsubscribing}
-                                className="w-full px-4 py-2 text-left text-sm text-orange-700 hover:bg-orange-50 flex items-center gap-2 disabled:opacity-50"
+                                className="w-full px-4 py-2 text-left text-sm text-orange-700 hover:bg-orange-50 flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                               >
                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                                   <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
@@ -1366,10 +1383,10 @@ export default function EmailList({ userEmail }: { userEmail: string }) {
                     )}
                     {thread.hasUnsubscribe && thread.unsubscribeUrl && (
                       <button
-                        onClick={() => handleUnsubscribe(thread.latestEmailId, thread.threadId)}
+                        onClick={() => handleUnsubscribe(thread)}
                         disabled={isUnsubscribing}
-                        className="hidden sm:flex p-1.5 sm:p-2 bg-orange-600 text-white hover:bg-orange-700 rounded-lg transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed btn-action items-center justify-center"
-                        title="Unsubscribe"
+                        className="hidden sm:flex p-1.5 sm:p-2 bg-orange-600 text-white hover:bg-orange-700 rounded-lg transition-all shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed btn-action items-center justify-center"
+                        title="Unsubscribe and archive (u)"
                       >
                         <svg
                           className="w-4 h-4"
