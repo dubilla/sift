@@ -49,6 +49,24 @@ describe("mail without a List-Id", () => {
     ).toBe(false);
   });
 
+  it("doesn't match on one shared word among others", () => {
+    expect(matches({ subject: "Payment received" }, { subject: "Payment due" })).toBe(false);
+    expect(matches({ subject: "Payment received" }, { subject: "Payment due tomorrow" })).toBe(false);
+  });
+
+  it("matches from half of the subject's words up", () => {
+    expect(
+      matches({ subject: "Payment due" }, { subject: "Reminder: payment due tomorrow" })
+    ).toBe(true);
+    expect(
+      matches({ subject: "Payment due" }, { subject: "Final reminder: payment due tomorrow" })
+    ).toBe(false);
+  });
+
+  it("matches when the only word is shared", () => {
+    expect(matches({ subject: "Your statement" }, { subject: "Your new statement" })).toBe(true);
+  });
+
   it("doesn't match another sender with the same subject", () => {
     expect(matches({}, { from: "Other Bank <alerts@otherbank.example.com>" })).toBe(false);
     expect(matches({}, { from: "First Bank <offers@firstbank.example.com>" })).toBe(false);

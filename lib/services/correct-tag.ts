@@ -1,8 +1,8 @@
 import { db } from "@/db";
 import { classificationCorrections, emails, emailTags, tags } from "@/db/schema";
 import type { ListedThread } from "@/lib/services/archive";
-import { CONFIDENCE_THRESHOLD } from "@/lib/services/classifier";
-import { areSimilar, extractEmailAddress, SIMILARITY_THRESHOLD } from "@/lib/services/similarity";
+import { CONFIDENCE_THRESHOLD, mayShareSender } from "@/lib/services/classifier";
+import { areSimilar, SIMILARITY_THRESHOLD } from "@/lib/services/similarity";
 import { and, asc, desc, eq, gte, inArray, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 
 type Email = typeof emails.$inferSelect;
@@ -174,8 +174,7 @@ export async function findSimilarInboxEmails(userId: string, email: Email, exclu
         eq(emails.userId, userId),
         isNull(emails.archivedAt),
         isNull(emails.deletedAt),
-        // No pair of emails reaches the HIGH threshold without sharing a sender
-        sql`strpos(lower(${emails.from}), ${extractEmailAddress(email.from).toLowerCase()}) > 0`
+        mayShareSender(email.from)
       )
     )
     .orderBy(desc(emails.date), desc(emails.id));

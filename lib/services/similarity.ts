@@ -127,7 +127,10 @@ export function calculateSimilarity(email1: EmailMetadata, email2: EmailMetadata
       ]);
       const words1 = getWords(subject1).filter((word) => !ignored.has(word));
       const words2 = getWords(subject2).filter((word) => !ignored.has(word));
-      score += wordOverlap(words1, words2) * 20;
+      const overlap = wordOverlap(words1, words2);
+      const sharedCount = new Set(words1.filter((word) => words2.includes(word))).size;
+      // One shared word among others isn't enough: "Payment received" is not "Payment due".
+      if (overlap === 1 || (overlap >= 0.5 && sharedCount > 1)) score += overlap * 20;
     }
   }
 

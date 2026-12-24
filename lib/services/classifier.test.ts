@@ -74,6 +74,14 @@ describe("classifyEmail", () => {
     ).toMatchObject({ tag: "archivable", source: "rule" });
   });
 
+  it("matches the sender's address whatever its case or display name", async () => {
+    await correct("Payment receipt for February", "quick_action");
+
+    expect(
+      await classifyEmail(receipt({ from: "Shop Billing <No-Reply@shop.example.com>" }), "key", userId)
+    ).toMatchObject({ tag: "quick_action", source: "pattern" });
+  });
+
   it("follows the newest matching correction", async () => {
     await correct("Payment receipt for January", "archivable");
     await correct("Payment receipt for February", "quick_action");

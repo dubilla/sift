@@ -4,9 +4,9 @@
  */
 
 import { db } from "@/db";
-import { classificationCorrections, tags } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
-import { areSimilar, SIMILARITY_THRESHOLD } from "./similarity";
+import { classificationCorrections, emails, tags } from "@/db/schema";
+import { and, desc, eq, sql } from "drizzle-orm";
+import { areSimilar, extractEmailAddress, SIMILARITY_THRESHOLD } from "./similarity";
 
 // Types live in their own module; re-exported here so existing importers of
 // "@/lib/services/classifier" keep working unchanged.
@@ -158,6 +158,14 @@ export function quickClassify(email: EmailForClassification): ClassificationResu
 }
 
 /**
+ * SQL condition for stored emails that could share this sender. No pair of
+ * emails reaches the HIGH similarity threshold without sharing one.
+ */
+export function mayShareSender(from: string) {
+  return sql`strpos(lower(${emails.from}), ${extractEmailAddress(from).toLowerCase()}) > 0`;
+}
+
+/**
  * Pattern-based classification from user corrections
  * Checks if similar emails have been corrected by the user
  * Returns learned classification if found
@@ -167,7 +175,7 @@ export async function patternClassify(
   userId: string
 ): Promise<ClassificationResult | null> {
   try {
-    // Fetch recent corrections for this user (limit to last 500 for performance)
+    // Fetch the user's recent corrections of mail from this sender (limit to last 500 for performance)
     const corrections = await db
       .select({
         newTagId: classificationCorrections.newTagId,
@@ -175,7 +183,8 @@ export async function patternClassify(
         correctedAt: classificationCorrections.correctedAt,
       })
       .from(classificationCorrections)
-      .where(eq(classificationCorrections.userId, userId))
+      .innerJoin(emails, eq(classificationCorrections.emailId, emails.id))
+      .where(and(eq(classificationCorrections.userId, userId), mayShareSender(email.from)))
       .orderBy(desc(classificationCorrections.correctedAt))
       .limit(500);
 
