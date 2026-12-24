@@ -65,6 +65,7 @@ export default async function NewAuthorizationPage({
         <ul className="mt-2 list-disc pl-5 space-y-1 text-gray-900">
           <li>Read your tags, and the sender, subject and preview of your emails</li>
           <li>Archive threads in Sift and Gmail</li>
+          <li>Change your threads&apos; tags, and how Sift tags similar mail from now on</li>
           <li>Create tasks from your emails in Asana, Todoist or Crew</li>
           <li>Save the full content of your emails to Readwise Reader</li>
         </ul>

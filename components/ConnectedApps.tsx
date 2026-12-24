@@ -48,8 +48,8 @@ export default function ConnectedApps({ mcpUrl }: { mcpUrl: string }) {
     <div className="bg-white rounded-lg shadow-md p-6">
       <h2 className="text-lg font-semibold text-gray-900">Connected apps</h2>
       <p className="text-sm text-gray-500 mt-1">
-        AI apps that can read your inbox and archive threads. To connect one, add this MCP server
-        URL to it:
+        AI apps that can read your inbox, archive threads and correct tags. To connect one, add this
+        MCP server URL to it:
       </p>
       <code className="mt-3 block p-3 bg-gray-100 rounded-lg text-sm text-gray-900 break-all select-all">
         {mcpUrl}

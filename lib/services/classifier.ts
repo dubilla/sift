@@ -234,8 +234,8 @@ export async function patternClassify(
 
 /**
  * Full classification pipeline
- * 1. Try quick rules first (fast, free)
- * 2. Check for learned patterns from user corrections (fast, free)
+ * 1. Check for learned patterns from user corrections (fast, free)
+ * 2. Try quick rules (fast, free)
  * 3. Fall back to LLM for uncertain cases (costs money)
  */
 export async function classifyEmail(
@@ -243,20 +243,21 @@ export async function classifyEmail(
   openaiApiKey: string,
   userId?: string
 ): Promise<ClassificationResult> {
-  // Step 1: Try quick rules first
-  const quickResult = quickClassify(email);
-
-  if (quickResult && quickResult.confidence >= CONFIDENCE_THRESHOLD) {
-    return quickResult;
-  }
-
-  // Step 2: Check for learned patterns (only if userId provided)
+  // Step 1: Check for learned patterns (only if userId provided).
+  // The user's own corrections beat the built-in rules.
   if (userId) {
     const patternResult = await patternClassify(email, userId);
 
     if (patternResult && patternResult.confidence >= CONFIDENCE_THRESHOLD) {
       return patternResult;
     }
+  }
+
+  // Step 2: Try quick rules
+  const quickResult = quickClassify(email);
+
+  if (quickResult && quickResult.confidence >= CONFIDENCE_THRESHOLD) {
+    return quickResult;
   }
 
   // Step 3: Fall back to LLM
