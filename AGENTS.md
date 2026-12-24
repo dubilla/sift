@@ -126,3 +126,12 @@ claude mcp add --transport http --scope user sift https://siftapp.vercel.app/api
 - `sift_save_to_reader` takes 1 to 20 explicit `latestEmailId`s, archived or not, never a tag or search. It and the web app's Save to Reader button build the document in `lib/services/save-to-reader.ts`. The document's URL is the Gmail thread link, and Reader keeps one document per URL, so saving again, or saving another message from the thread, returns the existing document (`alreadyInReader`). Reader allows 50 saves a minute; the tool waits out a 429 only if that fits its 25-second budget, and otherwise reports the remaining emails as `failed`. `maxDuration` on the route has to cover that budget plus one Gmail and one Reader timeout.
 - Every tool sets its own `annotations`. A tool that changes anything sets `readOnlyHint: false`, and `destructiveHint: true` if it can't be undone here, so clients can ask for approval.
 - Senders, subjects and snippets are written by strangers. A tool that returns them must include `UNTRUSTED_CONTENT_WARNING` in its description.
+
+# Unsubscribing
+
+Sync parses `List-Unsubscribe` (`parseListUnsubscribe` in `lib/services/gmail.ts`) into `emails.has_unsubscribe` and `emails.unsubscribe_url`, preferring a web link over `mailto:`. The row's unsubscribe button and the `u` shortcut open that target in a new tab, then archive the whole thread.
+
+- A web link opens the sender's page. A `mailto:` link opens a prefilled Gmail compose window, and the user presses Send. Sift never sends it: the address and text are written by a stranger, so the user sees them first. `cc` and `bcc` in the link are dropped (`lib/utils/unsubscribe.ts`).
+- Call `window.open` before any `await`, or the browser blocks the tab as a popup. With `noopener` it always returns `null`, so a blocked tab can't be detected.
+- `POST /api/emails/[id]/unsubscribe` with `{ "openedInClient": true }` archives the thread and logs `unsubscribe`. Without it, the server requests web links itself, archives only that email, and returns `mailto:` links as `requiresMailto` without archiving.
+- `u` acts only on a highlighted email, unlike `e`, `t` and `r`, which fall back to the first one. It ignores key repeat, so holding it can't unsubscribe from a whole list.

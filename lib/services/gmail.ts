@@ -20,8 +20,13 @@ export function parseListUnsubscribe(header: string): {
     return { hasUnsubscribe: false, url: null };
   }
 
-  // Extract URLs and prefer https over mailto
-  const urls = urlMatches.map((match) => match.slice(1, -1)); // Remove < >
+  // Long headers are folded, so a URL can contain line breaks and spaces.
+  const urls = urlMatches.map((match) =>
+    match
+      .slice(1, -1)
+      .replace(/\s+/g, "")
+      .replace(/^[a-z]+:/i, (scheme) => scheme.toLowerCase())
+  );
   const httpsUrl = urls.find((url) => url.startsWith("https://") || url.startsWith("http://"));
   const mailtoUrl = urls.find((url) => url.startsWith("mailto:"));
 
@@ -158,7 +163,7 @@ export async function getUnarchivedEmails(
 
         const headers = emailData.data.payload?.headers || [];
         const getHeader = (name: string) =>
-          headers.find((h) => h.name === name)?.value || "";
+          headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value || "";
 
         // Parse List-Unsubscribe header
         const listUnsubscribe = getHeader("List-Unsubscribe");

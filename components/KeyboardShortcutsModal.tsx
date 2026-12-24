@@ -6,6 +6,7 @@ export const KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
   { keys: ["j", "↓"], description: "Next email" },
   { keys: ["k", "↑"], description: "Previous email" },
   { keys: ["e"], description: "Archive" },
+  { keys: ["u"], description: "Unsubscribe and archive" },
   { keys: ["t"], description: "Create task" },
   { keys: ["r"], description: "Open in Gmail to reply" },
   { keys: ["/"], description: "Search inbox" },

@@ -1,5 +1,6 @@
 import { db } from "@/db";
 import { emails, activityLog } from "@/db/schema";
+import { archiveThreads } from "@/lib/services/archive";
 import { archiveEmail } from "@/lib/services/gmail";
 import { getCurrentSession } from "@/lib/mobile-auth";
 import { eq, and, isNull } from "drizzle-orm";
@@ -7,6 +8,12 @@ import { NextResponse } from "next/server";
 import { getValidAccessToken } from "@/lib/services/token";
 import { reauthErrorResponse } from "@/lib/api/token-error";
 
+/**
+ * With `{ openedInClient: true }`, the caller has already opened the unsubscribe
+ * page or compose window, so this only archives the thread and logs it. Without
+ * it, the server requests http(s) links itself and archives the one email, and
+ * hands mailto links back to the caller without archiving.
+ */
 export async function POST(
   request: Request,
   { params }: { params: { id: string } }
@@ -19,6 +26,8 @@ export async function POST(
     }
 
     const emailId = params.id;
+    const body = await request.json().catch(() => null);
+    const openedInClient = body?.openedInClient === true;
 
     const existingEmail = await db
       .select()
@@ -46,6 +55,23 @@ export async function POST(
         { error: "Email does not have unsubscribe information" },
         { status: 400 }
       );
+    }
+
+    if (openedInClient && email.threadId) {
+      const { failedThreadCount } = await archiveThreads(session.user.id, [email.threadId]);
+
+      if (failedThreadCount > 0) {
+        return NextResponse.json({ error: "Failed to archive thread" }, { status: 500 });
+      }
+
+      await db.insert(activityLog).values({
+        id: crypto.randomUUID(),
+        userId: session.user.id,
+        action: "unsubscribe",
+        emailId,
+      });
+
+      return NextResponse.json({ success: true });
     }
 
     // Handle different unsubscribe methods

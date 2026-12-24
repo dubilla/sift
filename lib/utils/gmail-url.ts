@@ -11,3 +11,14 @@ export function buildGmailThreadUrl(
   const auth = userEmail ? `?authuser=${encodeURIComponent(userEmail)}` : "";
   return `${base}${auth}#${view}/${threadId}`;
 }
+
+export function buildGmailComposeUrl(
+  message: { to: string; subject: string; body: string },
+  userEmail: string
+): string {
+  const params = new URLSearchParams({ view: "cm", fs: "1", to: message.to });
+  if (userEmail) params.set("authuser", userEmail);
+  if (message.subject) params.set("su", message.subject);
+  if (message.body) params.set("body", message.body);
+  return `https://mail.google.com/mail/?${params}`;
+}
