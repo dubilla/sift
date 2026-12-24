@@ -2,9 +2,135 @@ import { getCurrentSession } from "@/lib/mobile-auth";
 import { db } from "@/db";
 import { emails, emailTags, tags, classificationCorrections } from "@/db/schema";
 import { NextResponse } from "next/server";
-import { eq, and, ne, isNull, gte } from "drizzle-orm";
+import { eq, and, or, ne, isNull, gte, inArray, sql } from "drizzle-orm";
 import { CONFIDENCE_THRESHOLD } from "@/lib/services/classifier";
 import { areSimilar, extractEmailAddress, SIMILARITY_THRESHOLD } from "@/lib/services/similarity";
+
+type Email = typeof emails.$inferSelect;
+
+/**
+ * Re-tags the email and every other unarchived, non-deleted email in its thread.
+ * Returns the ids of the emails updated.
+ */
+async function correctThread(userId: string, email: Email, newTagId: string): Promise<string[]> {
+  return db.transaction(async (tx) => {
+    // Locking the rows makes overlapping moves of the same thread run one after the other
+    const threadEmails = await tx
+      .select()
+      .from(emails)
+      .where(
+        and(
+          eq(emails.userId, userId),
+          or(
+            eq(emails.id, email.id),
+            email.threadId
+              ? and(
+                  eq(emails.threadId, email.threadId),
+                  isNull(emails.archivedAt),
+                  isNull(emails.deletedAt)
+                )
+              : undefined
+          )
+        )
+      )
+      .orderBy(emails.id)
+      .for("update");
+    const ids = threadEmails.map((e) => e.id);
+
+    const oldTags = await tx.delete(emailTags).where(inArray(emailTags.emailId, ids)).returning();
+
+    await tx
+      .insert(emailTags)
+      .values(ids.map((emailId) => ({ emailId, tagId: newTagId, source: "user", confidence: 1.0 })));
+
+    // An email has one correction per tag, so moving a thread back to a tag refreshes that row
+    await tx
+      .insert(classificationCorrections)
+      .values(
+        threadEmails.map((threadEmail) => {
+          const oldTag = oldTags.find((t) => t.emailId === threadEmail.id);
+          return {
+            userId,
+            emailId: threadEmail.id,
+            oldTagId: oldTag?.tagId ?? null,
+            newTagId,
+            oldSource: oldTag?.source ?? null,
+            oldConfidence: oldTag?.confidence ?? null,
+            appliedToSimilar: false,
+            correctionContext: getCorrectionContext(threadEmail),
+          };
+        })
+      )
+      .onConflictDoUpdate({
+        target: [classificationCorrections.emailId, classificationCorrections.newTagId],
+        set: {
+          oldTagId: sql`excluded.old_tag_id`,
+          oldSource: sql`excluded.old_source`,
+          oldConfidence: sql`excluded.old_confidence`,
+          correctedAt: sql`excluded.corrected_at`,
+          appliedToSimilar: sql`excluded.applied_to_similar`,
+          correctionContext: sql`excluded.correction_context`,
+        },
+      });
+
+    return ids;
+  });
+}
+
+/** Re-tags only this email. */
+async function correctEmail(userId: string, email: Email, newTagId: string) {
+  // Get current classification (if any)
+  const currentClassifications = await db
+    .select({
+      tagId: emailTags.tagId,
+      source: emailTags.source,
+      confidence: emailTags.confidence,
+    })
+    .from(emailTags)
+    .where(eq(emailTags.emailId, email.id));
+
+  const currentClassification = currentClassifications[0] || null;
+
+  // Delete old classification(s) if they exist
+  if (currentClassifications.length > 0) {
+    await db.delete(emailTags).where(eq(emailTags.emailId, email.id));
+  }
+
+  // Insert new classification with source='user' and confidence=1.0
+  await db.insert(emailTags).values({
+    id: crypto.randomUUID(),
+    emailId: email.id,
+    tagId: newTagId,
+    source: "user",
+    confidence: 1.0,
+  });
+
+  // Insert correction record
+  await db.insert(classificationCorrections).values({
+    id: crypto.randomUUID(),
+    userId,
+    emailId: email.id,
+    oldTagId: currentClassification?.tagId || null,
+    newTagId: newTagId,
+    oldSource: currentClassification?.source || null,
+    oldConfidence: currentClassification?.confidence || null,
+    appliedToSimilar: false,
+    correctionContext: getCorrectionContext(email),
+  });
+}
+
+/** Email metadata snapshot stored with a correction. */
+function getCorrectionContext(email: Email) {
+  return {
+    from: email.from,
+    subject: email.subject,
+    snippet: email.snippet,
+    listId: email.listId,
+    isNoreply: email.isNoreply,
+    recipientCount: email.recipientCount,
+    hasUnsubscribe: email.hasUnsubscribe,
+  };
+}
 
 export async function POST(
   request: Request,
@@ -19,7 +145,7 @@ export async function POST(
 
     const { id: emailId } = await params;
     const body = await request.json();
-    const { newTagId, reason, applyToSimilarIds } = body;
+    const { newTagId, reason, applyToSimilarIds, applyToThread } = body;
 
     if (!newTagId) {
       return NextResponse.json(
@@ -107,15 +233,7 @@ export async function POST(
           oldSource: oldTag?.source || null,
           oldConfidence: oldTag?.confidence || null,
           appliedToSimilar: true, // Mark as auto-applied
-          correctionContext: {
-            from: similarEmail.from,
-            subject: similarEmail.subject,
-            snippet: similarEmail.snippet,
-            listId: similarEmail.listId,
-            isNoreply: similarEmail.isNoreply,
-            recipientCount: similarEmail.recipientCount,
-            hasUnsubscribe: similarEmail.hasUnsubscribe,
-          },
+          correctionContext: getCorrectionContext(similarEmail),
         });
       }
 
@@ -126,56 +244,13 @@ export async function POST(
       });
     }
 
-    // Correct the original email's classification
-    // Get current classification (if any)
-    const currentClassifications = await db
-      .select({
-        tagId: emailTags.tagId,
-        source: emailTags.source,
-        confidence: emailTags.confidence,
-      })
-      .from(emailTags)
-      .where(eq(emailTags.emailId, emailId));
-
-    const currentClassification = currentClassifications[0] || null;
-
-    // Delete old classification(s) if they exist
-    if (currentClassifications.length > 0) {
-      await db.delete(emailTags).where(eq(emailTags.emailId, emailId));
+    // Correct the original email's classification, and its thread's when asked to
+    let threadEmailIds: string[] | null = null;
+    if (applyToThread === true) {
+      threadEmailIds = await correctThread(session.user.id, email, newTagId);
+    } else {
+      await correctEmail(session.user.id, email, newTagId);
     }
-
-    // Insert new classification with source='user' and confidence=1.0
-    await db.insert(emailTags).values({
-      id: crypto.randomUUID(),
-      emailId: emailId,
-      tagId: newTagId,
-      source: "user",
-      confidence: 1.0,
-    });
-
-    // Store correction context (email metadata snapshot)
-    const correctionContext = {
-      from: email.from,
-      subject: email.subject,
-      snippet: email.snippet,
-      listId: email.listId,
-      isNoreply: email.isNoreply,
-      recipientCount: email.recipientCount,
-      hasUnsubscribe: email.hasUnsubscribe,
-    };
-
-    // Insert correction record
-    await db.insert(classificationCorrections).values({
-      id: crypto.randomUUID(),
-      userId: session.user.id,
-      emailId: emailId,
-      oldTagId: currentClassification?.tagId || null,
-      newTagId: newTagId,
-      oldSource: currentClassification?.source || null,
-      oldConfidence: currentClassification?.confidence || null,
-      appliedToSimilar: false,
-      correctionContext: correctionContext,
-    });
 
     // Find similar emails to suggest for bulk correction
     const senderEmail = extractEmailAddress(email.from);
@@ -215,6 +290,9 @@ export async function POST(
 
     // Filter by similarity
     const similarEmails = candidateEmails.filter(candidate => {
+      // Already moved with the thread
+      if (threadEmailIds?.includes(candidate.id)) return false;
+
       const candidateMetadata = {
         from: candidate.from,
         subject: candidate.subject,
@@ -251,6 +329,7 @@ export async function POST(
       message: "Classification corrected successfully",
       similarEmails: similarEmails.slice(0, 50), // Limit to 50 for UX
       similarCount: similarEmails.length,
+      ...(threadEmailIds && { threadEmailsUpdated: threadEmailIds.length }),
     });
   } catch (error) {
     console.error("Error correcting classification:", error);
