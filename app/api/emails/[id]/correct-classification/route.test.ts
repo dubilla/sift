@@ -1,241 +1,165 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+// @vitest-environment node
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/db", async () => {
+  const { createPgliteDb } = await import("@/lib/test-utils/pglite-db");
+  return { db: await createPgliteDb() };
+});
+vi.mock("@/lib/mobile-auth", () => ({ getCurrentSession: vi.fn() }));
+
+import { db } from "@/db";
+import { classificationCorrections, emails, emailTags, tags } from "@/db/schema";
+import { getCurrentSession } from "@/lib/mobile-auth";
+import { createEmail, createUser } from "@/lib/test-utils/task-managers";
 import { POST } from "./route";
 
-vi.mock("@/auth", () => ({
-  auth: vi.fn(),
-}));
+type Tag = typeof tags.$inferSelect;
 
-vi.mock("@/db", () => ({
-  db: {
-    select: vi.fn(),
-    insert: vi.fn(),
-    delete: vi.fn(),
-  },
-}));
+let userId: string;
+let tagA: Tag;
+let tagB: Tag;
 
-vi.mock("@/db/schema", () => ({
-  emails: {
-    id: "id",
-    userId: "userId",
-    archivedAt: "archivedAt",
-    deletedAt: "deletedAt",
-    from: "from",
-    subject: "subject",
-    snippet: "snippet",
-    listId: "listId",
-    isNoreply: "isNoreply",
-    recipientCount: "recipientCount",
-    hasUnsubscribe: "hasUnsubscribe",
-  },
-  emailTags: {
-    emailId: "emailId",
-    tagId: "tagId",
-    source: "source",
-    confidence: "confidence",
-  },
-  tags: {
-    id: "id",
-    name: "name",
-    displayName: "displayName",
-    icon: "icon",
-  },
-  classificationCorrections: {},
-}));
-
-vi.mock("drizzle-orm", () => ({
-  eq: vi.fn((col, val) => ({ type: "eq", col, val })),
-  and: vi.fn((...args) => ({ type: "and", args })),
-  ne: vi.fn((col, val) => ({ type: "ne", col, val })),
-  isNull: vi.fn((col) => ({ type: "isNull", col })),
-  gte: vi.fn((col, val) => ({ type: "gte", col, val })),
-}));
-
-vi.mock("@/lib/services/classifier", () => ({
-  CONFIDENCE_THRESHOLD: 0.7,
-}));
-
-vi.mock("@/lib/services/similarity", () => ({
-  areSimilar: vi.fn(),
-  extractEmailAddress: vi.fn((from: string) => from),
-  SIMILARITY_THRESHOLD: { HIGH: 0.8, MEDIUM: 0.6, LOW: 0.4 },
-}));
-
-import { auth } from "@/auth";
-import { db } from "@/db";
-
-function makeRequest(emailId: string, body: Record<string, unknown>) {
-  return new Request(`http://localhost/api/emails/${emailId}/correct-classification`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+async function createTag() {
+  const name = `tag_${crypto.randomUUID()}`;
+  const [tag] = await db.insert(tags).values({ name, displayName: name }).returning();
+  return tag;
 }
 
-function makeParams(id: string) {
-  return { params: Promise.resolve({ id }) };
+async function createTaggedEmail(
+  values: Partial<typeof emails.$inferInsert> = {},
+  owner = userId
+) {
+  const email = await createEmail(owner, values);
+  await db
+    .insert(emailTags)
+    .values({ emailId: email.id, tagId: tagA.id, source: "llm", confidence: 0.9 });
+  return email;
 }
 
-// Helper to set up chained db.select() mock
-function mockSelectChain(results: unknown[]) {
-  const chain = {
-    from: vi.fn().mockReturnThis(),
-    where: vi.fn().mockReturnThis(),
-    leftJoin: vi.fn().mockReturnThis(),
-    limit: vi.fn().mockResolvedValue(results),
-  };
-  return chain;
+async function correct(emailId: string, body: Record<string, unknown>) {
+  const response = await POST(
+    new Request(`http://localhost/api/emails/${emailId}/correct-classification`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+    { params: Promise.resolve({ id: emailId }) }
+  );
+  return { status: response.status, body: await response.json() };
 }
 
-function mockInsertChain() {
-  return {
-    values: vi.fn().mockResolvedValue(undefined),
-  };
+function tagsOf(emailId: string) {
+  return db.select().from(emailTags).where(eq(emailTags.emailId, emailId));
 }
 
-function mockDeleteChain() {
-  return {
-    where: vi.fn().mockResolvedValue(undefined),
-  };
+async function correctionsOf(emailId: string) {
+  const rows = await db
+    .select()
+    .from(classificationCorrections)
+    .where(eq(classificationCorrections.emailId, emailId));
+  return rows.sort((a, b) => b.correctedAt.getTime() - a.correctedAt.getTime());
 }
+
+beforeEach(async () => {
+  userId = (await createUser()).id;
+  tagA = await createTag();
+  tagB = await createTag();
+  vi.mocked(getCurrentSession).mockResolvedValue({ user: { id: userId } });
+});
 
 describe("POST /api/emails/[id]/correct-classification", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+  it("returns 401 when the user is not signed in", async () => {
+    vi.mocked(getCurrentSession).mockResolvedValue(null);
+    const email = await createTaggedEmail();
 
-  it("returns 401 when user is not authenticated", async () => {
-    vi.mocked(auth).mockResolvedValue(null as any);
-
-    const response = await POST(
-      makeRequest("email1", { newTagId: "tag1" }),
-      makeParams("email1")
-    );
-    const data = await response.json();
-
-    expect(response.status).toBe(401);
-    expect(data.error).toBe("Unauthorized");
+    expect(await correct(email.id, { newTagId: tagB.id })).toEqual({
+      status: 401,
+      body: { error: "Unauthorized" },
+    });
   });
 
   it("returns 400 when newTagId is missing", async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: "user1" } } as any);
+    const email = await createTaggedEmail();
 
-    const response = await POST(
-      makeRequest("email1", {}),
-      makeParams("email1")
-    );
-    const data = await response.json();
-
-    expect(response.status).toBe(400);
-    expect(data.error).toBe("newTagId is required");
-  });
-
-  it("returns 404 when email is not found", async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: "user1" } } as any);
-
-    const emailSelect = mockSelectChain([]);
-    vi.mocked(db.select).mockReturnValue(emailSelect as any);
-
-    const response = await POST(
-      makeRequest("email1", { newTagId: "tag1" }),
-      makeParams("email1")
-    );
-    const data = await response.json();
-
-    expect(response.status).toBe(404);
-    expect(data.error).toBe("Email not found");
-  });
-
-  it("returns 404 when tag is not found", async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: "user1" } } as any);
-
-    const emailSelect = mockSelectChain([{ id: "email1", userId: "user1", from: "test@test.com" }]);
-    const tagSelect = mockSelectChain([]);
-
-    let selectCall = 0;
-    vi.mocked(db.select).mockImplementation(() => {
-      selectCall++;
-      if (selectCall === 1) return emailSelect as any;
-      return tagSelect as any;
+    expect(await correct(email.id, {})).toEqual({
+      status: 400,
+      body: { error: "newTagId is required" },
     });
+  });
 
-    const response = await POST(
-      makeRequest("email1", { newTagId: "badtag" }),
-      makeParams("email1")
-    );
-    const data = await response.json();
+  it("returns 404 for another user's email and leaves its tag alone", async () => {
+    const other = await createUser();
+    const email = await createTaggedEmail({}, other.id);
 
-    expect(response.status).toBe(404);
-    expect(data.error).toBe("Tag not found");
+    expect(await correct(email.id, { newTagId: tagB.id })).toEqual({
+      status: 404,
+      body: { error: "Email not found" },
+    });
+    expect(await tagsOf(email.id)).toEqual([expect.objectContaining({ tagId: tagA.id })]);
+    expect(await correctionsOf(email.id)).toEqual([]);
+  });
+
+  it("returns 404 when the tag is not found", async () => {
+    const email = await createTaggedEmail();
+
+    expect(await correct(email.id, { newTagId: crypto.randomUUID() })).toEqual({
+      status: 404,
+      body: { error: "Tag not found" },
+    });
+  });
+
+  it("suggests similar emails that have no List-Id", async () => {
+    const email = await createTaggedEmail({ subject: "Your payment is due" });
+    const similar = await createTaggedEmail({ subject: "Payment due tomorrow" });
+    await createTaggedEmail({ subject: "Earn cash back this summer" });
+
+    const { status, body } = await correct(email.id, { newTagId: tagB.id });
+
+    expect(status).toBe(200);
+    expect(body.similarCount).toBe(1);
+    expect(body.similarEmails).toEqual([expect.objectContaining({ id: similar.id })]);
+  });
+
+  it("accepts a tag the email was corrected to before", async () => {
+    const email = await createTaggedEmail();
+
+    for (const tag of [tagB, tagA, tagB]) {
+      expect((await correct(email.id, { newTagId: tag.id })).status).toBe(200);
+    }
+
+    expect(await tagsOf(email.id)).toEqual([
+      expect.objectContaining({ tagId: tagB.id, source: "user" }),
+    ]);
+    const corrections = await correctionsOf(email.id);
+    expect(corrections.map((row) => row.newTagId)).toEqual([tagB.id, tagA.id]);
+    expect(corrections[0].oldTagId).toBe(tagA.id);
   });
 
   it("applies to similar emails without re-correcting the original", async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: "user1" } } as any);
+    const email = await createTaggedEmail();
+    const similar = await createTaggedEmail();
+    const other = await createUser();
+    const foreign = await createTaggedEmail({}, other.id);
 
-    const email = {
-      id: "email1",
-      userId: "user1",
-      from: "sender@example.com",
-      subject: "Test",
-      snippet: "snippet",
-      listId: null,
-      isNoreply: false,
-      recipientCount: 1,
-      hasUnsubscribe: false,
-    };
-    const tag = { id: "tag1", name: "quick_action", displayName: "Quick Action", icon: "⚡" };
-    const similarEmail = {
-      id: "similar1",
-      userId: "user1",
-      from: "sender@example.com",
-      subject: "Test 2",
-      snippet: "snippet 2",
-      listId: null,
-      isNoreply: false,
-      recipientCount: 1,
-      hasUnsubscribe: false,
-    };
+    for (const tag of [tagB, tagA, tagB]) {
+      const { status, body } = await correct(email.id, {
+        newTagId: tag.id,
+        applyToSimilarIds: [similar.id, foreign.id],
+      });
+      expect(status).toBe(200);
+      expect(body.appliedCount).toBe(1);
+    }
 
-    // Track all select calls
-    const emailSelect = mockSelectChain([email]);
-    const tagSelect = mockSelectChain([tag]);
-    // db.select() for verifying similar email IDs belong to user
-    const similarEmailsSelect = {
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockResolvedValue([similarEmail]),
-    };
-    // db.select() for getting current tags of similar email
-    const currentTagsSelect = {
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockResolvedValue([{ tagId: "old-tag", source: "llm", confidence: 0.75 }]),
-    };
-
-    let selectCall = 0;
-    vi.mocked(db.select).mockImplementation(() => {
-      selectCall++;
-      if (selectCall === 1) return emailSelect as any;
-      if (selectCall === 2) return tagSelect as any;
-      if (selectCall === 3) return similarEmailsSelect as any;
-      return currentTagsSelect as any;
+    expect(await tagsOf(similar.id)).toEqual([
+      expect.objectContaining({ tagId: tagB.id, source: "pattern" }),
+    ]);
+    expect((await correctionsOf(similar.id))[0]).toMatchObject({
+      newTagId: tagB.id,
+      appliedToSimilar: true,
     });
-
-    vi.mocked(db.insert).mockReturnValue(mockInsertChain() as any);
-    vi.mocked(db.delete).mockReturnValue(mockDeleteChain() as any);
-
-    const response = await POST(
-      makeRequest("email1", {
-        newTagId: "tag1",
-        applyToSimilarIds: ["similar1"],
-      }),
-      makeParams("email1")
-    );
-    const data = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(data.success).toBe(true);
-    expect(data.appliedCount).toBe(1);
-
-    // Should only insert emailTags for the similar email, NOT re-insert for the original
-    expect(db.insert).toHaveBeenCalledTimes(2); // emailTags + classificationCorrections for similar1
-    expect(db.delete).toHaveBeenCalledTimes(1); // delete old tag for similar1 only
+    for (const { id } of [email, foreign]) {
+      expect(await tagsOf(id)).toEqual([expect.objectContaining({ tagId: tagA.id })]);
+      expect(await correctionsOf(id)).toEqual([]);
+    }
   });
 });

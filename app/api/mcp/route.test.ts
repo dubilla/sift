@@ -154,7 +154,7 @@ describe("initialize", () => {
 });
 
 describe("tools/list", () => {
-  it("marks the archive, create-task and save-to-reader tools as writes", async () => {
+  it("marks the archive, correct-tag, create-task and save-to-reader tools as writes", async () => {
     const { body } = await rpc("tools/list");
 
     expect(
@@ -167,6 +167,7 @@ describe("tools/list", () => {
       ["sift_list_tags", true, false],
       ["sift_list_threads", true, false],
       ["sift_archive_threads", false, true],
+      ["sift_correct_tag", false, false],
       ["sift_create_task", false, false],
       ["sift_save_to_reader", false, false],
     ]);
