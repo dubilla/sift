@@ -10,9 +10,10 @@ import { reauthErrorResponse } from "@/lib/api/token-error";
 
 /**
  * With `{ openedInClient: true }`, the caller has already opened the unsubscribe
- * page or compose window, so this only archives the thread and logs it. Without
- * it, the server requests http(s) links itself and archives the one email, and
- * hands mailto links back to the caller without archiving.
+ * page or compose window, so this only archives the thread (or the one email, if
+ * it has no thread) and logs it. Without it, the server requests http(s) links
+ * itself and archives the one email, and hands mailto links back to the caller
+ * without archiving.
  */
 export async function POST(
   request: Request,
@@ -74,47 +75,49 @@ export async function POST(
       return NextResponse.json({ success: true });
     }
 
-    // Handle different unsubscribe methods
-    if (email.unsubscribeUrl.startsWith("mailto:")) {
-      // For mailto links, return the URL to the client to open
-      return NextResponse.json({
-        success: false,
-        requiresMailto: true,
-        mailtoUrl: email.unsubscribeUrl,
-      });
-    } else if (
-      email.unsubscribeUrl.startsWith("https://") ||
-      email.unsubscribeUrl.startsWith("http://")
-    ) {
-      // Make HTTP request to unsubscribe
-      try {
-        const unsubscribeResponse = await fetch(email.unsubscribeUrl, {
-          method: "GET",
-          redirect: "follow",
+    if (!openedInClient) {
+      // Handle different unsubscribe methods
+      if (email.unsubscribeUrl.startsWith("mailto:")) {
+        // For mailto links, return the URL to the client to open
+        return NextResponse.json({
+          success: false,
+          requiresMailto: true,
+          mailtoUrl: email.unsubscribeUrl,
         });
+      } else if (
+        email.unsubscribeUrl.startsWith("https://") ||
+        email.unsubscribeUrl.startsWith("http://")
+      ) {
+        // Make HTTP request to unsubscribe
+        try {
+          const unsubscribeResponse = await fetch(email.unsubscribeUrl, {
+            method: "GET",
+            redirect: "follow",
+          });
 
-        if (!unsubscribeResponse.ok) {
-          console.error(
-            "Unsubscribe request failed:",
-            unsubscribeResponse.status
-          );
+          if (!unsubscribeResponse.ok) {
+            console.error(
+              "Unsubscribe request failed:",
+              unsubscribeResponse.status
+            );
+            return NextResponse.json(
+              { error: "Failed to unsubscribe" },
+              { status: 500 }
+            );
+          }
+        } catch (error) {
+          console.error("Error making unsubscribe request:", error);
           return NextResponse.json(
             { error: "Failed to unsubscribe" },
             { status: 500 }
           );
         }
-      } catch (error) {
-        console.error("Error making unsubscribe request:", error);
+      } else {
         return NextResponse.json(
-          { error: "Failed to unsubscribe" },
-          { status: 500 }
+          { error: "Unsupported unsubscribe URL format" },
+          { status: 400 }
         );
       }
-    } else {
-      return NextResponse.json(
-        { error: "Unsupported unsubscribe URL format" },
-        { status: 400 }
-      );
     }
 
     // Get valid access token (refreshes if expired)

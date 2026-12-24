@@ -33,6 +33,14 @@ describe("getUnsubscribeTarget", () => {
     expect(params).toEqual({ view: "cm", fs: "1", authuser: userEmail, to: "unsub@example.com" });
   });
 
+  it.each([
+    "mailto:unsub@example.com,other@example.com",
+    "mailto:unsub@example.com%2Cother@example.com",
+    "mailto:unsub@example.com;other@example.com",
+  ])("keeps only the first address of %s", (url) => {
+    expect(compose(url).to).toBe("unsub@example.com");
+  });
+
   it("keeps text that isn't valid percent-encoding", () => {
     expect(compose("mailto:unsub@example.com?subject=100%").su).toBe("100%");
   });

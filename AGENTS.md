@@ -131,7 +131,7 @@ claude mcp add --transport http --scope user sift https://siftapp.vercel.app/api
 
 Sync parses `List-Unsubscribe` (`parseListUnsubscribe` in `lib/services/gmail.ts`) into `emails.has_unsubscribe` and `emails.unsubscribe_url`, preferring a web link over `mailto:`. The row's unsubscribe button and the `u` shortcut open that target in a new tab, then archive the whole thread.
 
-- A web link opens the sender's page. A `mailto:` link opens a prefilled Gmail compose window, and the user presses Send. Sift never sends it: the address and text are written by a stranger, so the user sees them first. `cc` and `bcc` in the link are dropped (`lib/utils/unsubscribe.ts`).
+- A web link opens the sender's page. A `mailto:` link opens a prefilled Gmail compose window, and the user presses Send. Sift never sends it: the address and text are written by a stranger, so the user sees them first. Only the link's first address is used, and its `cc` and `bcc` are dropped (`lib/utils/unsubscribe.ts`).
 - Call `window.open` before any `await`, or the browser blocks the tab as a popup. With `noopener` it always returns `null`, so a blocked tab can't be detected.
 - `POST /api/emails/[id]/unsubscribe` with `{ "openedInClient": true }` archives the thread and logs `unsubscribe`. Without it, the server requests web links itself, archives only that email, and returns `mailto:` links as `requiresMailto` without archiving.
 - `u` acts only on a highlighted email, unlike `e`, `t` and `r`, which fall back to the first one. It ignores key repeat, so holding it can't unsubscribe from a whole list.

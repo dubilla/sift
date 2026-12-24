@@ -90,6 +90,23 @@ describe("POST /api/emails/[id]/unsubscribe with openedInClient", () => {
     }
   );
 
+  it.each(["https://example.com/unsubscribe", "mailto:unsub@example.com"])(
+    "archives only the email when it has no thread, without requesting %s",
+    async (unsubscribeUrl) => {
+      const email = await createThreadEmail({ threadId: null, unsubscribeUrl });
+      const other = await createThreadEmail({ threadId: null });
+
+      const response = await unsubscribe(email.id);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ success: true });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await isArchived(email.id)).toBe(true);
+      expect(await isArchived(other.id)).toBe(false);
+      expect(await actions(email.id)).toEqual(["unsubscribe"]);
+    }
+  );
+
   it("returns 500 and archives nothing when Gmail fails", async () => {
     vi.mocked(batchArchiveEmails).mockRejectedValue(new Error("Gmail is down"));
     const email = await createThreadEmail();

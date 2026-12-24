@@ -37,7 +37,7 @@ function parseMailto(url: string) {
     })
   );
   return {
-    to: decode(address),
+    to: decode(address).split(/[,;]/)[0].trim(),
     subject: fields.get("subject") ?? "",
     body: fields.get("body") ?? "",
   };
