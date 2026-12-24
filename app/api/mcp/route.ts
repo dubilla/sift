@@ -7,6 +7,7 @@ import { getOAuthUser } from "@/lib/oauth/store";
 import { handleMcpMessage, SUPPORTED_PROTOCOL_VERSIONS } from "@/lib/mcp/server";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 function badRequest(code: number, message: string) {
   return NextResponse.json(jsonRpcError(null, code, message), { status: 400 });

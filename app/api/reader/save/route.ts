@@ -1,20 +1,11 @@
 import { getCurrentSession } from "@/lib/mobile-auth";
 import { db } from "@/db";
 import { activityLog, emails, readerSettings } from "@/db/schema";
-import { getFullEmail } from "@/lib/services/gmail";
 import { saveToReader } from "@/lib/services/reader";
-import { getValidAccessTokenForProvider } from "@/lib/services/token";
+import { saveEmailToReader } from "@/lib/services/save-to-reader";
 import { reauthErrorResponse } from "@/lib/api/token-error";
-import { parseFromHeader } from "@/lib/utils/email";
 import { and, eq, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
 
 function isHttpUrl(value: unknown): value is string {
   if (typeof value !== "string" || !URL.canParse(value)) return false;
@@ -96,41 +87,11 @@ export async function POST(request: Request) {
       });
     }
 
-    const accessToken = await getValidAccessTokenForProvider(
+    const doc = await saveEmailToReader(
+      settings[0].accessToken,
       session.user.id,
-      "google"
+      email
     );
-    const fullEmail = await getFullEmail(accessToken, email.externalId);
-
-    const { email: senderEmail } = parseFromHeader(email.from);
-    const senderDomain = senderEmail.includes("@")
-      ? senderEmail.split("@")[1]
-      : null;
-
-    const threadRef = email.threadId || email.externalId;
-    const url = `https://mail.google.com/mail/u/0/#all/${threadRef}`;
-    const html = fullEmail.bodyHtml
-      ? fullEmail.bodyHtml
-      : fullEmail.bodyText
-        ? `<pre>${escapeHtml(fullEmail.bodyText)}</pre>`
-        : undefined;
-    const title = email.subject || "(no subject)";
-    const tags = senderDomain ? [senderDomain] : undefined;
-
-    const doc = await saveToReader(settings[0].accessToken, {
-      url,
-      html,
-      title,
-      tags,
-      location: "new",
-    });
-
-    await db.insert(activityLog).values({
-      id: crypto.randomUUID(),
-      userId: session.user.id,
-      action: "save_to_reader",
-      emailId,
-    });
 
     return NextResponse.json({
       success: true,

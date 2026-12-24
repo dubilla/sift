@@ -67,6 +67,35 @@ describe("reader service", () => {
         saveToReader("bad", { url: "https://example.com/x" })
       ).rejects.toThrow("Reader API error: 401");
     });
+
+    it("says when Reader already had the document", async () => {
+      const document = { id: "doc-123", url: "https://read.readwise.io/read/doc-123" };
+      const params = { url: "https://example.com/x" };
+
+      vi.mocked(fetch).mockResolvedValue(Response.json(document, { status: 201 }));
+      expect(await saveToReader("rwsk_abc", params)).toEqual(document);
+
+      vi.mocked(fetch).mockResolvedValue(Response.json(document, { status: 200 }));
+      expect(await saveToReader("rwsk_abc", params)).toEqual({ ...document, alreadySaved: true });
+    });
+
+    it.each([
+      ["7", 7_000],
+      ["0", 1_000],
+      ["soon", 60_000],
+      [null, 60_000],
+    ])("reports how long to wait when rate limited with Retry-After %s", async (header, ms) => {
+      vi.mocked(fetch).mockResolvedValue(
+        new Response("slow down", {
+          status: 429,
+          headers: header === null ? {} : { "Retry-After": header },
+        })
+      );
+
+      await expect(
+        saveToReader("rwsk_abc", { url: "https://example.com/x" })
+      ).rejects.toMatchObject({ message: "Reader API error: 429", retryAfterMs: ms });
+    });
   });
 
   describe("validateToken", () => {

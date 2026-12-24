@@ -196,15 +196,22 @@ export async function getUnarchivedEmails(
   }
 }
 
-export async function getFullEmail(accessToken: string, emailId: string) {
+/**
+ * `timeout` covers the whole call. The Google client retries failed requests, and
+ * its own `timeout` option starts over on each attempt.
+ */
+export async function getFullEmail(
+  accessToken: string,
+  emailId: string,
+  options: { timeout?: number } = {}
+) {
   try {
     const gmail = await getGmailClient(accessToken);
 
-    const emailData = await gmail.users.messages.get({
-      userId: "me",
-      id: emailId,
-      format: "full",
-    });
+    const emailData = await gmail.users.messages.get(
+      { userId: "me", id: emailId, format: "full" },
+      options.timeout ? { signal: AbortSignal.timeout(options.timeout) } : {}
+    );
 
     const headers = emailData.data.payload?.headers || [];
     const getHeader = (name: string) =>
