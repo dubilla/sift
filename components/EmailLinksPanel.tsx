@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { extractEmailLinks } from "@/lib/utils/email-links";
 
 interface EmailLinksPanelProps {
@@ -13,15 +13,14 @@ type LinkStatus =
   | { state: "saved" }
   | { state: "error"; message: string };
 
-const COLLAPSED_COUNT = 5;
-
 export default function EmailLinksPanel({
   emailId,
   bodyHtml,
 }: EmailLinksPanelProps) {
   const links = useMemo(() => extractEmailLinks(bodyHtml), [bodyHtml]);
   const [statuses, setStatuses] = useState<Record<string, LinkStatus>>({});
-  const [showAll, setShowAll] = useState(false);
+  const [isOpen, setIsOpen] = useState(false);
+  const listId = useId();
 
   if (links.length === 0) return null;
 
@@ -49,18 +48,46 @@ export default function EmailLinksPanel({
     }
   };
 
-  const visibleLinks = showAll ? links : links.slice(0, COLLAPSED_COUNT);
-
   return (
     <section
       aria-label="Links in this email"
       className="mb-3 rounded-lg border border-slate-200 bg-white"
     >
-      <h4 className="px-3 py-2 text-xs font-semibold text-slate-600 border-b border-slate-200">
-        Links in this email ({links.length})
+      <h4 className="text-xs font-semibold text-slate-600">
+        <button
+          type="button"
+          onClick={() => setIsOpen((prev) => !prev)}
+          aria-expanded={isOpen}
+          aria-controls={listId}
+          className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left cursor-pointer hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${
+            isOpen ? "rounded-t-lg border-b border-slate-200" : "rounded-lg"
+          }`}
+        >
+          <span>Links in this email ({links.length})</span>
+          <svg
+            aria-hidden="true"
+            className={`h-4 w-4 flex-shrink-0 transition-transform ${
+              isOpen ? "rotate-180" : ""
+            }`}
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M19 9l-7 7-7-7"
+            />
+          </svg>
+        </button>
       </h4>
-      <ul className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
-        {visibleLinks.map(({ url, title }) => {
+      <ul
+        id={listId}
+        hidden={!isOpen}
+        className="divide-y divide-slate-100 max-h-80 overflow-y-auto"
+      >
+        {links.map(({ url, title }) => {
           const status = statuses[url];
           const isSaving = status?.state === "saving";
           const isSaved = status?.state === "saved";
@@ -106,15 +133,6 @@ export default function EmailLinksPanel({
           );
         })}
       </ul>
-      {links.length > COLLAPSED_COUNT && (
-        <button
-          onClick={() => setShowAll((prev) => !prev)}
-          aria-expanded={showAll}
-          className="w-full px-3 py-2 text-xs font-semibold text-blue-600 hover:bg-slate-50 rounded-b-lg border-t border-slate-200 cursor-pointer"
-        >
-          {showAll ? "Show fewer" : `Show all ${links.length} links`}
-        </button>
-      )}
     </section>
   );
 }
