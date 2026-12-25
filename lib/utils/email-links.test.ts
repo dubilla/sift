@@ -66,14 +66,100 @@ describe("extractEmailLinks", () => {
     ).toEqual(["https://example.com/keep"]);
   });
 
-  it("skips opaque tracker links without matching lookalike domains", () => {
+  it("skips ad and analytics links without matching lookalike domains", () => {
     expect(
       urls(
-        a("https://acme.us1.list-manage.com/track/click?u=abc&id=1") +
-          a("https://ad.doubleclick.net/ddm/clk/1") +
+        a("https://ad.doubleclick.net/ddm/clk/1", "Ad") +
+          a("https://www.google-analytics.com/collect?v=1", "Pixel") +
           a("https://notdoubleclick.net/post")
       )
     ).toEqual(["https://notdoubleclick.net/post"]);
+  });
+
+  it.each([
+    "https://acme.us1.list-manage.com/track/click?u=abc&id=1&e=2",
+    "https://mandrillapp.com/track/click/123/example.com?p=abc",
+    "https://u123.ct.sendgrid.net/ls/click?upn=abc",
+    "https://trk.klclick.com/ls/click?upn=abc",
+    "https://link.mail.beehiiv.com/ss/c/abc/1/def/h1/xyz",
+    "https://d1.na1.hubspotlinks.com/Ctc/abc/def",
+    "https://email.mg.mailgun.org/c/abc",
+    "https://e.customeriomail.com/e/c/abc/def",
+    "https://x1.mjt.lu/lnk/abc/1/def",
+    "https://r20.rs6.net/tn.jsp?f=abc",
+    "https://click.exct.net/?qs=abc",
+  ])("keeps the opaque click link %s, marked as tracked", (href) => {
+    expect(extractEmailLinks(a(href))).toEqual([
+      { url: href, title: "A post", tracked: true },
+    ]);
+  });
+
+  it.each([
+    "https://acme.us1.list-manage.com/profile?u=abc",
+    "https://acme.us1.list-manage.com/unsubscribe?u=abc",
+    "https://email.mg.mailgun.org/u/abc",
+    "https://acme.us1.list-manage.com:8443/track/click?u=abc",
+  ])("skips the non-click tracker URL %s", (href) => {
+    expect(urls(a(href))).toEqual([]);
+  });
+
+  describe("with opaque click links", () => {
+    const click = (id: string, content: string) =>
+      a(`https://acme.us1.list-manage.com/track/click?u=abc&id=${id}`, content);
+    const titles = (html: string) =>
+      extractEmailLinks(html).map((l) => l.title);
+
+    it("lists a story once when its image, headline and button differ in URL", () => {
+      expect(
+        titles(
+          click("a1", '<img src="x">') +
+            `<h2>${click("a2", "First story")}</h2>` +
+            click("a3", "Read more") +
+            click("b1", '<img src="x" alt="Second story">') +
+            `<h2>Second story</h2>${click("b2", "Read more")}`
+        )
+      ).toEqual(["First story", "Second story"]);
+    });
+
+    it("titles a generic link with the heading above it", () => {
+      expect(
+        titles(`<h2>Unlinked headline</h2><p>Intro</p>${click("1", "Read more")}`)
+      ).toEqual(["Unlinked headline"]);
+    });
+
+    it("skips a generic link with no heading, but keeps its described twin", () => {
+      expect(
+        titles(
+          click("1", "Read more") + click("2", "here") + click("1", "The story")
+        )
+      ).toEqual(["The story"]);
+    });
+
+    it.each([
+      "Unsubscribe",
+      "Update your preferences",
+      "View this email in your browser",
+      "Share",
+      "Forward to a friend",
+      "Follow us on LinkedIn",
+      "Twitter",
+      '<img alt="Facebook icon">',
+      '<img alt="Acme logo">',
+      '<img alt="View in browser">',
+    ])("skips %s", (content) => {
+      expect(titles(click("1", content))).toEqual([]);
+    });
+
+    it.each(["Twitter is changing", "Sharing is caring", "新しい記事"])(
+      "keeps the story %s",
+      (title) => {
+        expect(titles(click("1", title))).toEqual([title]);
+      }
+    );
+
+    it("skips them in the footer", () => {
+      expect(titles(`<footer>${click("1", "Our story")}</footer>`)).toEqual([]);
+    });
   });
 
   it.each([

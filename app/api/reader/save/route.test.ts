@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { POST } from "./route";
 
 vi.mock("@/auth", () => ({
@@ -225,6 +225,71 @@ describe("POST /api/reader/save", () => {
         emailId: "e1",
       })
     );
+  });
+
+  describe("with a click tracker link", () => {
+    const trackerUrl = "https://acme.us1.list-manage.com/track/click?u=a&id=1";
+    const fetchMock = vi.fn();
+
+    beforeEach(() => {
+      fetchMock.mockReset();
+      vi.stubGlobal("fetch", fetchMock);
+      vi.mocked(auth).mockResolvedValue({ user: { id: "u1" } } as never);
+      queueSelectResults(
+        [{ userId: "u1", accessToken: "rwsk_x" }],
+        [{ id: "e1", userId: "u1", externalId: "gmail-msg-1" }]
+      );
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("saves the article it leads to", async () => {
+      fetchMock.mockResolvedValue(
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://blog.example/post?utm_source=nl" },
+        })
+      );
+      vi.mocked(saveToReader).mockResolvedValue({
+        id: "doc-3",
+        url: "https://read.readwise.io/read/doc-3",
+      });
+      vi.mocked(db.insert).mockReturnValue({
+        values: vi.fn().mockResolvedValue({}),
+      } as never);
+
+      const res = await POST(makeRequest({ emailId: "e1", url: trackerUrl }));
+
+      expect(res.status).toBe(200);
+      expect(saveToReader).toHaveBeenCalledWith("rwsk_x", {
+        url: "https://blog.example/post",
+        location: "new",
+      });
+    });
+
+    it("saves nothing and says so when the article can't be found", async () => {
+      fetchMock.mockResolvedValue(new Response("Just a moment", { status: 403 }));
+
+      const res = await POST(makeRequest({ emailId: "e1", url: trackerUrl }));
+
+      expect(res.status).toBe(422);
+      expect((await res.json()).error).toMatch(/Couldn't find the article/);
+      expect(saveToReader).not.toHaveBeenCalled();
+      expect(db.insert).not.toHaveBeenCalled();
+    });
+
+    it("does not follow it for an email the user does not own", async () => {
+      queueSelectResults([{ userId: "u1", accessToken: "rwsk_x" }], []);
+
+      const res = await POST(
+        makeRequest({ emailId: "e-other", url: trackerUrl })
+      );
+
+      expect(res.status).toBe(404);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   it("does not save a link for an email the user does not own", async () => {

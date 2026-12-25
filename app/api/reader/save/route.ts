@@ -2,6 +2,7 @@ import { getCurrentSession } from "@/lib/mobile-auth";
 import { db } from "@/db";
 import { activityLog, emails, readerSettings } from "@/db/schema";
 import { saveToReader } from "@/lib/services/reader";
+import { resolveArticleUrl } from "@/lib/services/resolve-link";
 import { saveEmailToReader } from "@/lib/services/save-to-reader";
 import { reauthErrorResponse } from "@/lib/api/token-error";
 import { and, eq, isNull } from "drizzle-orm";
@@ -69,8 +70,20 @@ export async function POST(request: Request) {
     }
 
     if (linkUrl !== undefined) {
+      const articleUrl = await resolveArticleUrl(linkUrl);
+
+      if (!articleUrl) {
+        return NextResponse.json(
+          {
+            error:
+              "Couldn't find the article behind this link. Open it and save it from there.",
+          },
+          { status: 422 }
+        );
+      }
+
       const doc = await saveToReader(settings[0].accessToken, {
-        url: linkUrl,
+        url: articleUrl,
         location: "new",
       });
 

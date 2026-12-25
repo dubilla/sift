@@ -1,36 +1,52 @@
 export interface EmailLink {
   url: string;
   title: string;
+  /** The URL is a click tracker's, and hides where it leads. */
+  tracked?: true;
 }
 
-// Click redirectors, ad servers and analytics hosts. Links to these are only
-// kept when the real destination can be read out of the URL itself.
-const TRACKER_DOMAINS = [
+// Links to these are only kept when the real destination can be read out of
+// the URL itself.
+const DECODE_ONLY_DOMAINS = [
   "awstrack.me",
   "convertkit-mail.com",
   "convertkit-mail2.com",
   "convertkit-mail4.com",
-  "customeriomail.com",
   "doubleclick.net",
-  "exct.net",
   "google-analytics.com",
   "googleadservices.com",
   "hubspotemail.net",
-  "hubspotlinks.com",
-  "klclick.com",
-  "klclick1.com",
-  "klclick2.com",
-  "klclick3.com",
-  "link.mail.beehiiv.com",
-  "list-manage.com",
   "liveintent.com",
-  "mailgun.org",
-  "mandrillapp.com",
-  "mjt.lu",
-  "rs6.net",
   "safelinks.protection.outlook.com",
-  "sendgrid.net",
-  "sparkpostmail.com",
+];
+
+const KLAVIYO_CLICK = /^\/(l|ls\/click|ss\/c)(\/|$)/;
+
+// Newsletter providers' click redirectors, with the paths that carry clicks.
+// Their other paths include one-click unsubscribe and profile pages. The server
+// requests matching URLs when a link is saved, so only list hosts whose DNS the
+// provider controls.
+const CLICK_REDIRECTORS: Record<string, RegExp> = {
+  "customeriomail.com": /^\/e\/c\//,
+  "exct.net": /^\/$/,
+  "hubspotlinks.com": /^\/(Ctc|e[23]t)\/|^\/events\/public\/.+\/tc\//i,
+  "klclick.com": KLAVIYO_CLICK,
+  "klclick1.com": KLAVIYO_CLICK,
+  "klclick2.com": KLAVIYO_CLICK,
+  "klclick3.com": KLAVIYO_CLICK,
+  "link.mail.beehiiv.com": /^\/(ss\/c|ls\/click|v1\/c)(\/|$)/,
+  "list-manage.com": /^\/track\/click$/,
+  "mailgun.org": /^\/c\//,
+  "mandrillapp.com": /^\/track\/click(\/|$)/,
+  "mjt.lu": /^\/lnk\//,
+  "rs6.net": /^\/tn\.jsp$/,
+  "sendgrid.net": /^\/((ls|wf)\/click$|ss\/c\/)/,
+  "sparkpostmail.com": /^\/f\/a\//,
+};
+
+const TRACKER_DOMAINS = [
+  ...DECODE_ONLY_DOMAINS,
+  ...Object.keys(CLICK_REDIRECTORS),
 ];
 
 const DESTINATION_PARAMS = ["url", "u", "q", "target", "redirect", "dest"];
@@ -54,6 +70,12 @@ const BOILERPLATE_TEXT =
 
 const GENERIC_TITLE =
   /^(((click|read|learn|see|view|find out) )?(here|more|now|it|online)|(read|view)( the)?( full)? (article|story|post)|(continue|keep) reading)\W*$/i;
+
+// Share and social buttons, which a tracker URL hides from SHARE_LINKS.
+const SOCIAL_TEXT =
+  /^((share|tweet|forward|follow|like)( (this|it|us|me|on|to|with|via|a|friend))* ?)?(facebook|twitter|x|linkedin|instagram|youtube|threads|tiktok|pinterest|whatsapp|reddit|bluesky|mastodon)?( (icon|logo))?$/i;
+
+const DECORATIVE_ALT = /^(image|photo|picture|banner|header)$|\b(logo|icon)$/i;
 
 function parseHttpUrl(value: string): URL | null {
   try {
@@ -86,6 +108,17 @@ function matchesDomain(hostname: string, domain: string): boolean {
 
 function isTracker(url: URL): boolean {
   return TRACKER_DOMAINS.some((domain) => matchesDomain(url.hostname, domain));
+}
+
+/** Whether this is a known provider's click link, whose URL hides its destination. */
+export function isClickRedirect(url: URL): boolean {
+  return (
+    url.port === "" &&
+    Object.entries(CLICK_REDIRECTORS).some(
+      ([domain, clickPath]) =>
+        matchesDomain(url.hostname, domain) && clickPath.test(url.pathname)
+    )
+  );
 }
 
 function substackDestination(url: URL): URL | null {
@@ -123,7 +156,8 @@ function embeddedDestination(url: URL): URL | null {
   return encoded ? parseHttpUrl(decodeBase64Url(decodePercent(encoded))) : null;
 }
 
-function resolveDestination(href: string): URL | null {
+/** The URL a link leads to, as far as the link itself reveals it. */
+export function resolveDestination(href: string): URL | null {
   let url = parseHttpUrl(href);
   for (let depth = 0; url && depth < 3; depth++) {
     const destination = embeddedDestination(url);
@@ -133,7 +167,7 @@ function resolveDestination(href: string): URL | null {
   return url;
 }
 
-function stripTrackingParams(url: URL): void {
+export function stripTrackingParams(url: URL): void {
   const tracking = Array.from(url.searchParams.keys()).filter((key) =>
     TRACKING_PARAMS.test(key)
   );
@@ -153,6 +187,16 @@ function isOptOutUrl(url: URL): boolean {
     Array.from(url.searchParams).some(
       ([key, value]) => OPT_OUT_SEGMENT.test(key) || OPT_OUT_SEGMENT.test(value)
     )
+  );
+}
+
+/** Whether a URL could be an article, not a tracker, opt-out, share or asset link. */
+export function isReadableUrl(url: URL): boolean {
+  return (
+    !isTracker(url) &&
+    !isOptOutUrl(url) &&
+    !SHARE_LINKS.test(`${url.hostname}${url.pathname}${url.search}`) &&
+    !ASSET_PATH.test(url.pathname)
   );
 }
 
@@ -187,6 +231,22 @@ function isOptOutSentence(anchor: Element, text: string): boolean {
   );
 }
 
+/**
+ * A title for a link whose URL says nothing about it. "Read more" takes the
+ * heading above it. Empty when nothing describes the link.
+ */
+function trackedTitle(text: string, alt: string, heading: string): string {
+  const title = text || (DECORATIVE_ALT.test(alt) ? "" : alt);
+  if (
+    SOCIAL_TEXT.test(title) ||
+    OPT_OUT_TEXT.test(title) ||
+    BOILERPLATE_TEXT.test(title)
+  ) {
+    return "";
+  }
+  return GENERIC_TITLE.test(title) ? heading : title;
+}
+
 function displayUrl(value: string): string {
   const url = new URL(value);
   return `${url.hostname.replace(/^www\./, "")}${url.pathname.replace(/\/+$/, "")}`;
@@ -194,8 +254,10 @@ function displayUrl(value: string): string {
 
 /**
  * Readable links in an email's HTML body, in document order. Drops
- * unsubscribe, share, asset, footer and opaque tracker links, and collapses
- * links that point at the same page. Needs a DOM, so browser only.
+ * unsubscribe, share, asset, footer and ad links, and collapses links that
+ * point at the same page. Click tracker links that hide their destination are
+ * marked `tracked`, and collapse by title too, since each copy of a link can
+ * get its own URL. Needs a DOM, so browser only.
  */
 export function extractEmailLinks(html: string): EmailLink[] {
   if (!html || typeof DOMParser === "undefined") return [];
@@ -203,20 +265,43 @@ export function extractEmailLinks(html: string): EmailLink[] {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const links = new Map<string, EmailLink>();
 
-  for (const anchor of Array.from(doc.querySelectorAll("a[href]"))) {
-    const url = resolveDestination(anchor.getAttribute("href") ?? "");
-    if (!url || isTracker(url) || isOptOutUrl(url)) continue;
-    if (SHARE_LINKS.test(`${url.hostname}${url.pathname}${url.search}`)) continue;
-    if (ASSET_PATH.test(url.pathname)) continue;
+  let heading = "";
 
-    const text = normalizeText(anchor.textContent);
+  for (const el of Array.from(
+    doc.querySelectorAll("h1, h2, h3, h4, h5, h6, a[href]")
+  )) {
+    if (!el.matches("a")) {
+      heading = normalizeText(el.textContent) || heading;
+      continue;
+    }
+
+    const url = resolveDestination(el.getAttribute("href") ?? "");
+    if (!url) continue;
+    const tracked = isClickRedirect(url);
+    if (!tracked && !isReadableUrl(url)) continue;
+
+    const text = normalizeText(el.textContent);
     if (OPT_OUT_TEXT.test(text) || BOILERPLATE_TEXT.test(text)) continue;
-    if (isOptOutSentence(anchor, text) || isInFooter(anchor)) continue;
+    if (isOptOutSentence(el, text) || isInFooter(el)) continue;
+
+    const alt = normalizeText(
+      el.querySelector("img[alt]")?.getAttribute("alt")
+    );
+
+    if (tracked) {
+      const title = trackedTitle(text, alt, heading);
+      const key = canonicalKey(url);
+      const isListed = Array.from(links.values()).some(
+        (link) => link.title.toLowerCase() === title.toLowerCase()
+      );
+      if (title && !isListed && !links.has(key)) {
+        links.set(key, { url: url.href, title, tracked });
+      }
+      continue;
+    }
 
     stripTrackingParams(url);
-    const title =
-      text ||
-      normalizeText(anchor.querySelector("img[alt]")?.getAttribute("alt"));
+    const title = text || alt;
     const key = canonicalKey(url);
     const existing = links.get(key);
 
@@ -231,8 +316,8 @@ export function extractEmailLinks(html: string): EmailLink[] {
     }
   }
 
-  return Array.from(links.values()).map(({ url, title }) => ({
-    url,
-    title: title || displayUrl(url),
+  return Array.from(links.values()).map((link) => ({
+    ...link,
+    title: link.title || displayUrl(link.url),
   }));
 }

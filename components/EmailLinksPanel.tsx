@@ -87,7 +87,7 @@ export default function EmailLinksPanel({
         hidden={!isOpen}
         className="divide-y divide-slate-100 max-h-80 overflow-y-auto"
       >
-        {links.map(({ url, title }) => {
+        {links.map(({ url, title, tracked }) => {
           const status = statuses[url];
           const isSaving = status?.state === "saving";
           const isSaved = status?.state === "saved";
@@ -109,7 +109,9 @@ export default function EmailLinksPanel({
                   {title}
                 </a>
                 <p className="truncate text-xs text-slate-500">
-                  {new URL(url).hostname.replace(/^www\./, "")}
+                  {tracked
+                    ? "Goes through a click tracker"
+                    : new URL(url).hostname.replace(/^www\./, "")}
                 </p>
                 {status?.state === "error" && (
                   <p role="alert" className="text-xs text-red-700">

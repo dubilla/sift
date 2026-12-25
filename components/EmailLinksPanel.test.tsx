@@ -71,6 +71,19 @@ describe("email links panel", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("says a link goes through a click tracker instead of naming its host", () => {
+    renderMessage(
+      post(1) +
+        '<a href="https://acme.us1.list-manage.com/track/click?u=a&id=1">Big story</a>'
+    );
+    fireEvent.click(header(2));
+
+    expect(screen.getByText("blog.example")).toBeInTheDocument();
+    expect(screen.getByText("Goes through a click tracker")).toBeInTheDocument();
+    expect(screen.queryByText(/list-manage/)).toBeNull();
+    expect(saveButton("Big story")).toBeEnabled();
+  });
+
   it("starts collapsed and toggles every link from the header", () => {
     renderMessage([1, 2, 3, 4, 5, 6, 7].map(post).join(""));
     const count = () =>
