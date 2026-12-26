@@ -134,7 +134,7 @@ claude mcp add --transport http --scope user sift https://siftapp.vercel.app/api
 - Many providers wrap every link in a click tracker. If the destination can be read from the URL, the link is unwrapped. If not, click links on `CLICK_REDIRECTORS` are kept and marked `tracked`, and other tracker, ad and analytics links are dropped.
 - Never request a tracked link when an email is opened: the sender would record a click, and a one-click unsubscribe link would fire. `resolveArticleUrl` (`lib/services/resolve-link.ts`) follows it only when the user clicks Save.
 - `resolveArticleUrl` only requests hosts and paths on `CLICK_REDIRECTORS`, and never the article itself. That is its SSRF protection: don't add a host whose DNS customers control, or a path that can unsubscribe.
-- When the article can't be found, the route returns a 422 and saves nothing, so Reader never gets a tracker URL. This happens with beehiiv links, because beehiiv answers servers with a Cloudflare challenge.
+- When the article can't be found, the route returns a 422 and saves nothing, so Reader never gets a tracker URL. beehiiv answers servers with a Cloudflare challenge, so its links are on `BROWSER_ONLY_REDIRECTORS` and get no Save button.
 
 # Unsubscribing
 

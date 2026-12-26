@@ -81,7 +81,6 @@ describe("extractEmailLinks", () => {
     "https://mandrillapp.com/track/click/123/example.com?p=abc",
     "https://u123.ct.sendgrid.net/ls/click?upn=abc",
     "https://trk.klclick.com/ls/click?upn=abc",
-    "https://link.mail.beehiiv.com/ss/c/abc/1/def/h1/xyz",
     "https://d1.na1.hubspotlinks.com/Ctc/abc/def",
     "https://email.mg.mailgun.org/c/abc",
     "https://e.customeriomail.com/e/c/abc/def",
@@ -91,6 +90,13 @@ describe("extractEmailLinks", () => {
   ])("keeps the opaque click link %s, marked as tracked", (href) => {
     expect(extractEmailLinks(a(href))).toEqual([
       { url: href, title: "A post", tracked: true },
+    ]);
+  });
+
+  it("marks click links that only redirect browsers as open-only", () => {
+    const url = "https://link.mail.beehiiv.com/ss/c/abc/1/def/h1/xyz";
+    expect(extractEmailLinks(a(url))).toEqual([
+      { url, title: "A post", tracked: true, openOnly: true },
     ]);
   });
 

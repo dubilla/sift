@@ -3,6 +3,8 @@ export interface EmailLink {
   title: string;
   /** The URL is a click tracker's, and hides where it leads. */
   tracked?: true;
+  /** The tracker only redirects browsers, so the server can't save the link. */
+  openOnly?: true;
 }
 
 // Links to these are only kept when the real destination can be read out of
@@ -43,6 +45,9 @@ const CLICK_REDIRECTORS: Record<string, RegExp> = {
   "sendgrid.net": /^\/((ls|wf)\/click$|ss\/c\/)/,
   "sparkpostmail.com": /^\/f\/a\//,
 };
+
+// Click redirectors that answer servers with a bot challenge.
+const BROWSER_ONLY_REDIRECTORS = ["link.mail.beehiiv.com"];
 
 const TRACKER_DOMAINS = [
   ...DECODE_ONLY_DOMAINS,
@@ -295,7 +300,15 @@ export function extractEmailLinks(html: string): EmailLink[] {
         (link) => link.title.toLowerCase() === title.toLowerCase()
       );
       if (title && !isListed && !links.has(key)) {
-        links.set(key, { url: url.href, title, tracked });
+        const openOnly = BROWSER_ONLY_REDIRECTORS.some((domain) =>
+          matchesDomain(url.hostname, domain)
+        );
+        links.set(key, {
+          url: url.href,
+          title,
+          tracked,
+          ...(openOnly && { openOnly }),
+        });
       }
       continue;
     }
