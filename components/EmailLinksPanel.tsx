@@ -87,7 +87,7 @@ export default function EmailLinksPanel({
         hidden={!isOpen}
         className="divide-y divide-slate-100 max-h-80 overflow-y-auto"
       >
-        {links.map(({ url, title }) => {
+        {links.map(({ url, title, tracked, openOnly }) => {
           const status = statuses[url];
           const isSaving = status?.state === "saving";
           const isSaved = status?.state === "saved";
@@ -109,7 +109,11 @@ export default function EmailLinksPanel({
                   {title}
                 </a>
                 <p className="truncate text-xs text-slate-500">
-                  {new URL(url).hostname.replace(/^www\./, "")}
+                  {openOnly
+                    ? "Open it to save it from your browser"
+                    : tracked
+                      ? "Goes through a click tracker"
+                      : new URL(url).hostname.replace(/^www\./, "")}
                 </p>
                 {status?.state === "error" && (
                   <p role="alert" className="text-xs text-red-700">
@@ -117,18 +121,20 @@ export default function EmailLinksPanel({
                   </p>
                 )}
               </div>
-              <button
-                onClick={() => handleSave(url)}
-                disabled={isSaving || isSaved}
-                aria-label={`${label}: ${title}`}
-                className={`flex-shrink-0 px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed ${
-                  isSaved
-                    ? "text-green-700 bg-green-50"
-                    : "text-amber-700 bg-amber-50 hover:bg-amber-100 disabled:opacity-50"
-                }`}
-              >
-                {label}
-              </button>
+              {!openOnly && (
+                <button
+                  onClick={() => handleSave(url)}
+                  disabled={isSaving || isSaved}
+                  aria-label={`${label}: ${title}`}
+                  className={`flex-shrink-0 px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                    isSaved
+                      ? "text-green-700 bg-green-50"
+                      : "text-amber-700 bg-amber-50 hover:bg-amber-100 disabled:opacity-50"
+                  }`}
+                >
+                  {label}
+                </button>
+              )}
             </li>
           );
         })}

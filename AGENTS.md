@@ -127,6 +127,15 @@ claude mcp add --transport http --scope user sift https://siftapp.vercel.app/api
 - Every tool sets its own `annotations`. A tool that changes anything sets `readOnlyHint: false`, and `destructiveHint: true` if it can't be undone here, so clients can ask for approval.
 - Senders, subjects and snippets are written by strangers. A tool that returns them must include `UNTRUSTED_CONTENT_WARNING` in its description.
 
+# Links in this email
+
+`extractEmailLinks` (`lib/utils/email-links.ts`) lists an email's readable links in the browser. The Save button sends one to `POST /api/reader/save`.
+
+- Many providers wrap every link in a click tracker. If the destination can be read from the URL, the link is unwrapped. If not, click links on `CLICK_REDIRECTORS` are kept and marked `tracked`, and other tracker, ad and analytics links are dropped.
+- Never request a tracked link when an email is opened: the sender would record a click, and a one-click unsubscribe link would fire. `resolveArticleUrl` (`lib/services/resolve-link.ts`) follows it only when the user clicks Save.
+- `resolveArticleUrl` only requests hosts and paths on `CLICK_REDIRECTORS`, and never the article itself. That is its SSRF protection: don't add a host whose DNS customers control, or a path that can unsubscribe.
+- When the article can't be found, the route returns a 422 and saves nothing, so Reader never gets a tracker URL. beehiiv answers servers with a Cloudflare challenge, so its links are on `BROWSER_ONLY_REDIRECTORS` and get no Save button.
+
 # Unsubscribing
 
 Sync parses `List-Unsubscribe` (`parseListUnsubscribe` in `lib/services/gmail.ts`) into `emails.has_unsubscribe` and `emails.unsubscribe_url`, preferring a web link over `mailto:`. The row's unsubscribe button and the `u` shortcut open that target in a new tab, then archive the whole thread.
