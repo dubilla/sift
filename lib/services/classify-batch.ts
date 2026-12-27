@@ -6,6 +6,11 @@ import { DrizzleQueryError, and, desc, eq, inArray, isNull, lt, notExists, or } 
 
 const CONCURRENCY = 5;
 const BACKLOG_BATCH_SIZE = 25;
+/**
+ * How long the sync that stored an email has to classify it before the backlog
+ * picks it up. Longer than the maxDuration of the routes that sync.
+ */
+export const CLASSIFY_GRACE_MS = 90 * 1000;
 export const MAX_ATTEMPT_REASON_LENGTH = 500;
 
 /**
@@ -202,7 +207,7 @@ export type UntaggedCursor = { date: Date; id: string };
  */
 export async function findUntaggedEmails(
   userId: string,
-  { limit, before }: { limit: number; before?: UntaggedCursor }
+  { limit, before, createdBefore }: { limit: number; before?: UntaggedCursor; createdBefore?: Date }
 ): Promise<UntaggedCursor[]> {
   return db
     .select({ id: emails.id, date: emails.date })
@@ -212,6 +217,7 @@ export async function findUntaggedEmails(
         eq(emails.userId, userId),
         isNull(emails.archivedAt),
         isNull(emails.deletedAt),
+        createdBefore ? lt(emails.createdAt, createdBefore) : undefined,
         notExists(
           db
             .select({ emailId: emailTags.emailId })
@@ -233,13 +239,17 @@ export async function findUntaggedEmails(
 /**
  * Classify the newest emails that have never been classified. Catches up on
  * emails synced before auto-classification worked, or whose classification
- * call failed.
+ * call failed. Leaves out emails stored moments ago, which their own sync is
+ * still classifying.
  */
 export async function classifyUntaggedBacklog(
   userId: string,
   limit = BACKLOG_BATCH_SIZE
 ): Promise<BatchResult> {
-  const untagged = await findUntaggedEmails(userId, { limit });
+  const untagged = await findUntaggedEmails(userId, {
+    limit,
+    createdBefore: new Date(Date.now() - CLASSIFY_GRACE_MS),
+  });
   return classifyEmailsBatch(
     userId,
     untagged.map((e) => e.id)

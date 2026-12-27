@@ -11,6 +11,10 @@ vi.mock("@/db", async () => {
   return { db: Object.assign(db, { execute: executeRows }) };
 });
 vi.mock("@/lib/mobile-auth", () => ({ getCurrentSession: vi.fn() }));
+vi.mock("@/lib/services/sync", () => ({
+  describeFreshness: vi.fn(async () => ({ lastSyncedAt: null, emailsAwaitingTag: 0 })),
+  refreshInbox: vi.fn(async () => ({ lastSyncedAt: null, emailsAwaitingTag: 0 })),
+}));
 vi.mock("@/auth", () => ({ auth: vi.fn() }));
 
 import { db } from "@/db";

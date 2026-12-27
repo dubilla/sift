@@ -117,21 +117,24 @@ async function processBatches<T, R>(
   return results;
 }
 
+/**
+ * One page of inbox emails, newest first. `findKnownIds` gets the page's message
+ * IDs and returns the ones to leave out, which saves a request for each.
+ */
 export async function getUnarchivedEmails(
   accessToken: string,
   maxResults: number = 100,
   pageToken?: string,
-  afterDate?: Date
+  afterDate?: Date,
+  findKnownIds?: (ids: string[]) => Promise<Set<string>>
 ) {
   try {
     const gmail = await getGmailClient(accessToken);
 
     let query = "in:inbox";
     if (afterDate) {
-      const year = afterDate.getFullYear();
-      const month = String(afterDate.getMonth() + 1).padStart(2, '0');
-      const day = String(afterDate.getDate()).padStart(2, '0');
-      query += ` after:${year}/${month}/${day}`;
+      // Gmail reads a calendar date as midnight Pacific time; seconds are exact.
+      query += ` after:${Math.floor(afterDate.getTime() / 1000)}`;
     }
 
     const response = await gmail.users.messages.list({
@@ -149,8 +152,13 @@ export async function getUnarchivedEmails(
       };
     }
 
+    const listed = response.data.messages;
+    const knownIds = findKnownIds
+      ? await findKnownIds(listed.map((message) => message.id!))
+      : new Set<string>();
+
     const emails = await processBatches(
-      response.data.messages,
+      listed.filter((message) => !knownIds.has(message.id!)),
       10,
       200,
       async (message) => {

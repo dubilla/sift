@@ -22,12 +22,12 @@ export function useBackgroundSync() {
     };
   }, []);
 
-  const syncBatch = useCallback(async (pageToken?: string) => {
+  const syncBatch = useCallback(async (pageToken?: string, after?: string) => {
     try {
       const response = await fetch("/api/emails/sync/background", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pageToken }),
+        body: JSON.stringify({ pageToken, after }),
       });
 
       if (!response.ok) {
@@ -57,7 +57,7 @@ export function useBackgroundSync() {
 
       if (data.nextPageToken && !data.isComplete) {
         await new Promise((resolve) => setTimeout(resolve, 500));
-        await syncBatch(data.nextPageToken);
+        await syncBatch(data.nextPageToken, data.after);
       } else {
         syncInProgressRef.current = false;
         setSyncState((prev) => ({ ...prev, isSyncing: false }));

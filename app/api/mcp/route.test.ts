@@ -14,7 +14,10 @@ vi.mock("@/db", () => ({
   },
 }));
 
+vi.mock("@/lib/services/sync", () => ({ describeFreshness: vi.fn(), refreshInbox: vi.fn() }));
+
 import { db } from "@/db";
+import { describeFreshness, refreshInbox } from "@/lib/services/sync";
 import { getCurrentSession } from "@/lib/mobile-auth";
 
 const dialect = new PgDialect();
@@ -67,8 +70,12 @@ const thread = {
   messageCount: 1,
 };
 
+const freshness = { lastSyncedAt: "2024-01-15T00:05:00.000Z", emailsAwaitingTag: 0 };
+
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(refreshInbox).mockResolvedValue(freshness);
+  vi.mocked(describeFreshness).mockResolvedValue(freshness);
   signIn();
 });
 
@@ -189,6 +196,7 @@ describe("sift_list_tags", () => {
     const { body } = await callTool("sift_list_tags");
 
     const expected = {
+      ...freshness,
       tags: [
         { name: "archivable", displayName: "Archivable", threadCount: 4 },
         { name: "unclassified", displayName: "Unclassified", threadCount: 2 },
@@ -196,6 +204,17 @@ describe("sift_list_tags", () => {
     };
     expect(body.result.structuredContent).toEqual(expected);
     expect(JSON.parse(body.result.content[0].text)).toEqual(expected);
+  });
+
+  it("checks Gmail first", async () => {
+    mockRows([], [{ total: 0 }]);
+
+    await callTool("sift_list_tags");
+
+    expect(refreshInbox).toHaveBeenCalledWith("user-a");
+    expect(vi.mocked(refreshInbox).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(db.execute).mock.invocationCallOrder[0]
+    );
   });
 
   it("counts only the signed-in user's threads", async () => {
@@ -233,6 +252,7 @@ describe("sift_list_threads", () => {
 
     expect(status).toBe(200);
     expect(body.result.structuredContent).toEqual({
+      ...freshness,
       total: 7,
       offset: 4,
       returned: 2,
@@ -257,6 +277,20 @@ describe("sift_list_threads", () => {
         }),
       ],
     });
+  });
+
+  it("checks Gmail before reading the first page only", async () => {
+    mockRows([], [{ total: 0 }]);
+    await callTool("sift_list_threads");
+    expect(refreshInbox).toHaveBeenCalledWith("user-a");
+    expect(vi.mocked(refreshInbox).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(db.execute).mock.invocationCallOrder[0]
+    );
+
+    vi.mocked(refreshInbox).mockClear();
+    mockRows([], [{ total: 0 }]);
+    await callTool("sift_list_threads", { offset: 50 });
+    expect(refreshInbox).not.toHaveBeenCalled();
   });
 
   it("shows the latest message's tag when none is requested", async () => {
