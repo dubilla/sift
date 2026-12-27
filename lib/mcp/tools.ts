@@ -25,6 +25,7 @@ import {
   ReaderTokenRejectedError,
   saveEmailsToReader,
 } from "@/lib/services/save-to-reader";
+import { describeFreshness, refreshInbox } from "@/lib/services/sync";
 import { countMatchingThreads, UNCLASSIFIED_TAG } from "@/lib/services/thread-filter";
 import {
   getTagCoverage,
@@ -62,7 +63,7 @@ const READ_ONLY_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
   destructiveHint: false,
   idempotentHint: true,
-  openWorldHint: false,
+  openWorldHint: true,
 };
 
 // Clients use these to decide whether to ask the user before a call.
@@ -95,6 +96,12 @@ const SAVE_TO_READER_ANNOTATIONS: ToolAnnotations = {
 };
 
 const READ_FAILURE_MESSAGE = "Sift couldn't read the inbox. Try again in a moment.";
+
+const FRESHNESS_DESCRIPTION =
+  "Checks Gmail for new mail first, unless Sift did so in the last 2 minutes, so it can take up to " +
+  "about 20 seconds. `lastSyncedAt` is when Sift last caught up with Gmail. When `emailsAwaitingTag` " +
+  "is above 0, that many new emails have no tag yet, so tag results may miss them: say so, or list " +
+  "again in a few minutes. If there is a `syncWarning`, tell the user.";
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -146,13 +153,15 @@ const listTagsTool: McpTool = {
     "List the tags Sift sorts the inbox into. Each has its name (what sift_list_threads takes as " +
     "`tag`), its display name, and how many unarchived threads have it. A thread counts under a tag " +
     "when any of its messages carries it, so one thread can count under several. " +
-    `"${UNCLASSIFIED_TAG}" covers messages without a tag.`,
+    `"${UNCLASSIFIED_TAG}" covers messages without a tag.\n\n` +
+    FRESHNESS_DESCRIPTION,
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: READ_ONLY_ANNOTATIONS,
   failureMessage: READ_FAILURE_MESSAGE,
   handler: async (args, userId) => {
     rejectUnknownArgs(args, []);
-    return { tags: await listTagThreadCounts(userId) };
+    const freshness = await refreshInbox(userId);
+    return { ...freshness, tags: await listTagThreadCounts(userId) };
   },
 };
 
@@ -168,6 +177,8 @@ const listThreadsTool: McpTool = {
     "A thread matches a tag when any of its messages carries it, but archiving takes the whole thread. " +
     "When `messagesWithRequestedTag` is lower than `unarchivedMessageCount`, only part of the thread " +
     "has the tag: point that out instead of including it in a bulk archive.\n\n" +
+    FRESHNESS_DESCRIPTION +
+    " Only the first page (`offset` 0) checks Gmail.\n\n" +
     UNTRUSTED_CONTENT_WARNING,
   inputSchema: {
     type: "object",
@@ -215,6 +226,9 @@ const listThreadsTool: McpTool = {
       }
     }
 
+    // New mail arriving between pages would shift them.
+    const freshness = offset === 0 ? await refreshInbox(userId) : await describeFreshness(userId);
+
     const filter = { tag, q };
     const [threads, total] = await Promise.all([
       listThreads(userId, filter, { limit, offset }),
@@ -228,6 +242,7 @@ const listThreadsTool: McpTool = {
     const coverageByThread = new Map(coverage.map((row) => [row.threadId, row]));
 
     return {
+      ...freshness,
       total,
       offset,
       returned: threads.length,

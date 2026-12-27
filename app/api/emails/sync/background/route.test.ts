@@ -9,7 +9,6 @@ vi.mock("@/db", () => ({
   db: {
     select: vi.fn(),
     insert: vi.fn(),
-    update: vi.fn(),
   },
 }));
 
@@ -71,7 +70,7 @@ const mockGmailEmail = {
 // 2. db.insert(emails).values().onConflictDoNothing().returning() -> inserted IDs
 // 3. waitUntil(classifyEmailsBatch(insertedIds), then classifyUntaggedBacklog on the last page)
 // 4. db.select({count}).from(emails).where() -> count
-// 5. db.update(userStats).set().where() -> update lastSyncedAt (if complete)
+// 5. db.insert(userStats).values().onConflictDoUpdate() -> update lastSyncedAt (if complete)
 
 function setupDbMocks({ insertedIds = ["email-1"] }: { insertedIds?: string[] } = {}) {
   let selectCallCount = 0;
@@ -100,14 +99,14 @@ function setupDbMocks({ insertedIds = ["email-1"] }: { insertedIds?: string[] } 
   // yields the rows actually inserted.
   const mockReturning = vi.fn().mockResolvedValue(insertedIds.map((id) => ({ id })));
   const mockOnConflictDoNothing = vi.fn(() => ({ returning: mockReturning }));
-  const mockValues = vi.fn(() => ({ onConflictDoNothing: mockOnConflictDoNothing }));
+  const mockOnConflictDoUpdate = vi.fn().mockResolvedValue(undefined);
+  const mockValues = vi.fn(() => ({
+    onConflictDoNothing: mockOnConflictDoNothing,
+    onConflictDoUpdate: mockOnConflictDoUpdate,
+  }));
   vi.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
 
-  const mockUpdateWhere = vi.fn().mockResolvedValue(undefined);
-  const mockSet = vi.fn(() => ({ where: mockUpdateWhere }));
-  vi.mocked(db.update).mockReturnValue({ set: mockSet } as any);
-
-  return { mockValues, mockOnConflictDoNothing };
+  return { mockOnConflictDoUpdate };
 }
 
 function postSync() {
@@ -183,7 +182,7 @@ describe("POST /api/emails/sync/background", () => {
     const data = await response.json();
 
     expect(response.status).toBe(200);
-    expect(data.synced).toBe(2);
+    expect(data.synced).toBe(1);
     expect(classifyEmailsBatch).toHaveBeenCalledWith("user-123", ["email-2"]);
   });
 
@@ -198,7 +197,7 @@ describe("POST /api/emails/sync/background", () => {
     vi.mocked(classifyEmailsBatch).mockRejectedValue(new Error("DB down"));
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    setupDbMocks();
+    const { mockOnConflictDoUpdate } = setupDbMocks();
 
     const response = await postSync();
     const data = await response.json();
@@ -207,7 +206,7 @@ describe("POST /api/emails/sync/background", () => {
     expect(response.status).toBe(200);
     expect(data.synced).toBe(1);
     expect(data.isComplete).toBe(true);
-    expect(db.update).toHaveBeenCalled();
+    expect(mockOnConflictDoUpdate).toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith("Background sync classification failed:", expect.any(Error));
     consoleError.mockRestore();
   });
@@ -239,7 +238,7 @@ describe("POST /api/emails/sync/background", () => {
     expect(classifyUntaggedBacklog).toHaveBeenCalledWith("user-123");
   });
 
-  it("runs backlog catch-up on a no-op sync", async () => {
+  it("runs backlog catch-up and records the sync when nothing is new", async () => {
     vi.mocked(auth).mockResolvedValue(mockSession as any);
     vi.mocked(getValidAccessToken).mockResolvedValue("token");
     vi.mocked(getUnarchivedEmails).mockResolvedValue({
@@ -250,13 +249,17 @@ describe("POST /api/emails/sync/background", () => {
     vi.mocked(classifyEmailsBatch).mockResolvedValue({ classified: 0, failed: 0, total: 0 });
     vi.mocked(classifyUntaggedBacklog).mockResolvedValue({ classified: 0, failed: 0, total: 0 });
 
-    setupDbMocks({ insertedIds: [] });
+    const { mockOnConflictDoUpdate } = setupDbMocks({ insertedIds: [] });
 
     const response = await postSync();
     const data = await response.json();
     await vi.mocked(waitUntil).mock.calls[0][0];
 
     expect(data.synced).toBe(0);
+    expect(mockOnConflictDoUpdate).toHaveBeenCalledWith({
+      target: "userId",
+      set: { lastSyncedAt: expect.any(Date) },
+    });
     expect(classifyUntaggedBacklog).toHaveBeenCalledWith("user-123");
   });
 
@@ -275,5 +278,30 @@ describe("POST /api/emails/sync/background", () => {
 
     expect(waitUntil).not.toHaveBeenCalled();
     expect(classifyUntaggedBacklog).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first page's starting point for later pages, even if another sync finishes", async () => {
+    vi.mocked(auth).mockResolvedValue(mockSession as any);
+    vi.mocked(getValidAccessToken).mockResolvedValue("token");
+    vi.mocked(getUnarchivedEmails).mockResolvedValue({
+      emails: [],
+      nextPageToken: undefined,
+      resultSizeEstimate: 0,
+    } as any);
+    setupDbMocks();
+    const after = "2024-01-14T10:00:00.000Z";
+
+    const response = await POST(
+      new Request("http://localhost/api/emails/sync/background", {
+        method: "POST",
+        body: JSON.stringify({ pageToken: "page-2", after }),
+      })
+    );
+
+    expect(vi.mocked(getUnarchivedEmails).mock.calls[0].slice(2, 4)).toEqual([
+      "page-2",
+      new Date(after),
+    ]);
+    expect((await response.json()).after).toBe(after);
   });
 });
